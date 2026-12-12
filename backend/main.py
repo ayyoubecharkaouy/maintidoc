@@ -35,11 +35,45 @@ def extract_pages(path: Path) -> list[str]:
     return [page.strip() for page in result.stdout.removesuffix("\f").split("\f")]
 
 
-def page_response(pages: list[str], page_number: int) -> dict[str, int | str]:
+def extract_image_text(path: Path, page_number: int) -> str:
+    number = str(page_number)
+    pdf_images = ["pdfimages", "-f", number, "-l", number]
+    inventory = subprocess.run(
+        [*pdf_images, "-list", str(path)], capture_output=True, text=True, check=True, timeout=15,
+    )
+    images = []
+    for row in inventory.stdout.splitlines()[2:]:
+        columns = row.split()
+        if len(columns) > 2 and columns[2] == "image":
+            images.append(int(columns[1]))
+    if not images:
+        return ""
+
+    with TemporaryDirectory(prefix="maintidoc-ocr-") as directory:
+        prefix = Path(directory) / "image"
+        subprocess.run(
+            [*pdf_images, "-png", str(path), str(prefix)], capture_output=True, check=True, timeout=30,
+        )
+        image_paths = [f"{prefix}-{index:03d}.png" for index in images]
+        result = subprocess.run(
+            ["node", str(BACKEND_DIRECTORY / "ocr.mjs"), *image_paths],
+            capture_output=True, encoding="utf-8", check=True, timeout=60,
+        )
+
+    return result.stdout.strip()
+
+
+def page_response(path: Path, pages: list[str], page_number: int) -> dict[str, int | str]:
     if not 1 <= page_number <= len(pages):
         raise HTTPException(status_code=404, detail="Cette page n’existe pas dans le PDF.")
 
-    return {"page": page_number, "page_count": len(pages), "text": pages[page_number - 1]}
+    response = {"page": page_number, "page_count": len(pages), "text": pages[page_number - 1], "image_text": ""}
+    try:
+        response["image_text"] = extract_image_text(path, page_number)
+    except (OSError, subprocess.SubprocessError):
+        response["image_error"] = "Le texte des images n’a pas pu être lu."
+
+    return response
 
 
 def uploaded_pdf(document_id: UUID) -> Path:
@@ -75,7 +109,7 @@ def get_manual_page(page_number: int) -> dict[str, int | str]:
     if not MANUAL_PATH.is_file():
         raise HTTPException(status_code=404, detail="Le fichier doc.pdf est introuvable.")
 
-    return page_response(extract_pages(MANUAL_PATH), page_number)
+    return page_response(MANUAL_PATH, extract_pages(MANUAL_PATH), page_number)
 
 
 @app.post("/documents", status_code=201)
@@ -128,4 +162,4 @@ def get_uploaded_page(document_id: UUID, page_number: int) -> dict[str, int | st
     path = uploaded_pdf(document_id)
     saved_pages = UPLOAD_DIRECTORY / document_id.hex / "pages.json"
     pages = json.loads(saved_pages.read_text(encoding="utf-8")) if saved_pages.is_file() else extract_pages(path)
-    return page_response(pages, page_number)
+    return page_response(path, pages, page_number)

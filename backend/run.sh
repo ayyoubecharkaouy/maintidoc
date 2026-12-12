@@ -9,4 +9,9 @@ if [[ ! -x "$python" || ! -x .venv/bin/pip ]]; then
 fi
 
 "$python" -m pip install --disable-pip-version-check --quiet -r requirements.txt
+
+if ! npm ls --depth=0 --silent >/dev/null 2>&1; then
+    npm ci --no-audit --no-fund
+fi
+
 exec "$python" -m uvicorn main:app --host 127.0.0.1 --port 8000 "$@"

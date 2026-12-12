@@ -43,7 +43,15 @@ function PageText({ documentUrl, pageCount }) {
       {result && (
         <div className="page-result">
           <h2>Page {result.page} sur {result.page_count}</h2>
-          {result.text ? <pre>{result.text}</pre> : <p>Aucun texte extractible sur cette page.</p>}
+          {result.text && <pre>{result.text}</pre>}
+          {result.image_text && (
+            <div className="page-image-text">
+              <h3>Texte détecté dans les images</h3>
+              <pre>{result.image_text}</pre>
+            </div>
+          )}
+          {result.image_error && <p className="document-error" role="alert">{result.image_error}</p>}
+          {!result.text && !result.image_text && !result.image_error && <p>Aucun texte détecté sur cette page.</p>}
         </div>
       )}
     </section>

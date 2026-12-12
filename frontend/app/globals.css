@@ -123,6 +123,15 @@ body {
   font-size: 1rem;
 }
 
+.page-image-text {
+  margin-top: 12px;
+}
+
+.page-image-text h3 {
+  margin: 0 0 8px;
+  font-size: 0.9rem;
+}
+
 .page-result pre {
   max-height: 20rem;
   overflow: auto;
