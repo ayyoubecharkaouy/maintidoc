@@ -47,7 +47,8 @@ body {
 }
 
 .document-actions a,
-.document-actions button {
+.document-actions button,
+.page-form button {
   border: 1px solid #145e66;
   border-radius: 8px;
   padding: 10px 14px;
@@ -59,7 +60,8 @@ body {
   cursor: pointer;
 }
 
-.document-actions a:hover {
+.document-actions a:hover,
+.page-form button:enabled:hover {
   background: #0e4c54;
 }
 
@@ -72,12 +74,14 @@ body {
   background: #e3f2f3;
 }
 
-.document-actions button:disabled {
+.document-actions button:disabled,
+.page-form button:disabled {
   opacity: 0.65;
   cursor: default;
 }
 
-.document-actions :focus-visible {
+.document-actions :focus-visible,
+.page-form :focus-visible {
   outline: 2px solid #145e66;
   outline-offset: 3px;
 }
@@ -85,6 +89,49 @@ body {
 .document-error {
   margin: 0;
   color: #961e29;
+}
+
+.page-text {
+  padding: 12px;
+  border: 1px solid #c6d5de;
+  border-radius: 10px;
+  background: white;
+}
+
+.page-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.page-form input {
+  width: 5rem;
+  border: 1px solid #879ca7;
+  border-radius: 8px;
+  padding: 10px 8px;
+  font: inherit;
+}
+
+.page-text .document-error,
+.page-result {
+  margin-top: 12px;
+}
+
+.page-result h2 {
+  margin: 0 0 8px;
+  font-size: 1rem;
+}
+
+.page-result pre {
+  max-height: 20rem;
+  overflow: auto;
+  margin: 0;
+  padding: 12px;
+  border-radius: 8px;
+  background: #eef2f6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .document-viewer {

@@ -5,6 +5,51 @@ import { useRef, useState } from 'react';
 const manual = { name: 'Manuel SAN', url: '/api/document' };
 const maxPdfSize = 50_000_000;
 
+function PageText({ documentUrl, pageCount }) {
+  const [result, setResult] = useState(null);
+  const [reading, setReading] = useState(false);
+  const [error, setError] = useState('');
+
+  async function readPage(event) {
+    event.preventDefault();
+    const page = event.currentTarget.elements.pageNumber.valueAsNumber;
+    setReading(true);
+    setResult(null);
+    setError('');
+
+    try {
+      const response = await fetch(`${documentUrl}/pages/${page}`);
+      const data = await response.json().catch(() => null);
+      if (!response.ok) {
+        setError(typeof data?.detail === 'string' ? data.detail : 'Impossible de lire cette page.');
+        return;
+      }
+      setResult(data);
+    } catch {
+      setError('Impossible de lire cette page.');
+    } finally {
+      setReading(false);
+    }
+  }
+
+  return (
+    <section className="page-text" aria-label="Texte du PDF">
+      <form className="page-form" onSubmit={readPage}>
+        <label htmlFor="page-number">Page du PDF</label>
+        <input id="page-number" name="pageNumber" type="number" min="1" max={pageCount} defaultValue="1" required />
+        <button type="submit" disabled={reading}>{reading ? 'Lecture…' : 'Afficher le texte'}</button>
+      </form>
+      {error && <p className="document-error" role="alert">{error}</p>}
+      {result && (
+        <div className="page-result">
+          <h2>Page {result.page} sur {result.page_count}</h2>
+          {result.text ? <pre>{result.text}</pre> : <p>Aucun texte extractible sur cette page.</p>}
+        </div>
+      )}
+    </section>
+  );
+}
+
 export default function Home() {
   const fileInput = useRef(null);
   const [activeDocument, setActiveDocument] = useState(manual);
@@ -39,8 +84,8 @@ export default function Home() {
         return;
       }
 
-      const { id } = await response.json();
-      setActiveDocument({ name: file.name, url: `/api/documents/${id}` });
+      const { id, page_count: pageCount } = await response.json();
+      setActiveDocument({ name: file.name, url: `/api/documents/${id}`, pageCount });
     } catch {
       setError('Impossible d’envoyer ce PDF.');
     } finally {
@@ -66,7 +111,7 @@ export default function Home() {
           )}
           <input ref={fileInput} type="file" accept=".pdf,application/pdf" hidden onChange={selectPdf} />
           <button type="button" onClick={() => fileInput.current?.click()} disabled={uploading}>
-            {uploading ? 'Envoi du PDF…' : 'Choisir un PDF'}
+            {uploading ? 'Importation et extraction…' : 'Choisir un PDF'}
           </button>
           <a href={activeDocument.url} target="_blank" rel="noreferrer">
             Ouvrir le PDF
@@ -74,6 +119,7 @@ export default function Home() {
         </div>
       </header>
       {error && <p className="document-error" role="alert">{error}</p>}
+      <PageText key={activeDocument.url} documentUrl={activeDocument.url} pageCount={activeDocument.pageCount} />
       <iframe className="document-viewer" src={activeDocument.url} title={`Aperçu de ${activeDocument.name}`} />
     </main>
   );

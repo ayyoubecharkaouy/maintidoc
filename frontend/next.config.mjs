@@ -11,12 +11,20 @@ const nextConfig = {
         destination: new URL('/document', backendUrl).href,
       },
       {
+        source: '/api/document/pages/:page',
+        destination: new URL('/document/pages/:page', backendUrl).href,
+      },
+      {
         source: '/api/documents',
         destination: new URL('/documents', backendUrl).href,
       },
       {
         source: '/api/documents/:id',
         destination: new URL('/documents/:id', backendUrl).href,
+      },
+      {
+        source: '/api/documents/:id/pages/:page',
+        destination: new URL('/documents/:id/pages/:page', backendUrl).href,
       },
     ];
   },
