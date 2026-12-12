@@ -144,6 +144,12 @@ body {
   font-weight: 650;
 }
 
+.search-source {
+  margin-inline-start: 8px;
+  color: #436474;
+  font-size: 0.875rem;
+}
+
 .search-results li p {
   margin-top: 4px;
   overflow-wrap: anywhere;

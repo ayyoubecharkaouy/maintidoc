@@ -14,3 +14,4 @@ __pycache__/
 /doc.pdf
 /corpus-san/
 /backend/uploads/
+/backend/ocr-cache/

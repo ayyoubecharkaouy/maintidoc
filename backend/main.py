@@ -1,21 +1,39 @@
 import json
+import logging
 import re
 import subprocess
+from contextlib import asynccontextmanager
+from functools import lru_cache
+from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import UUID, uuid4
 
-from anyio import open_file
+from anyio import CapacityLimiter, create_task_group, fail_after, open_file, run_process
 from anyio.to_thread import run_sync
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 
-app = FastAPI(title="MaintiDoc")
 BACKEND_DIRECTORY = Path(__file__).resolve().parent
 MANUAL_PATH = BACKEND_DIRECTORY.parent / "doc.pdf"
 UPLOAD_DIRECTORY = BACKEND_DIRECTORY / "uploads"
+OCR_DIRECTORY = BACKEND_DIRECTORY / "ocr-cache"
 MAX_PDF_SIZE = 50_000_000
 SEARCH_RESULT_LIMIT = 20
+logger = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def lifespan(application: FastAPI):
+    async with create_task_group() as tasks:
+        application.state.ocr_tasks = tasks
+        application.state.ocr_jobs = {}
+        application.state.ocr_limit = CapacityLimiter(1)
+        yield
+        tasks.cancel_scope.cancel()
+
+
+app = FastAPI(title="MaintiDoc", lifespan=lifespan)
 
 
 def manual_pdf() -> Path:
@@ -44,17 +62,83 @@ def extract_pages(path: Path) -> list[str]:
     return [page.strip() for page in result.stdout.removesuffix("\f").split("\f")]
 
 
+def pdf_version(path: Path) -> tuple[Path, int, int, int]:
+    stat = path.stat()
+    return path, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
+@lru_cache(maxsize=2)
+def manual_pages(version: tuple[Path, int, int, int]) -> list[str]:
+    return extract_pages(version[0])
+
+
+def image_cache(path: Path) -> Path:
+    return OCR_DIRECTORY / sha256(repr(pdf_version(path)).encode()).hexdigest()
+
+
+def image_rows(inventory: str) -> list[list[str]]:
+    rows = (line.split() for line in inventory.splitlines()[2:])
+    return [row for row in rows if len(row) > 2 and row[2] == "image"]
+
+
+async def index_images(application: FastAPI, path: Path, cache: Path):
+    jobs = application.state.ocr_jobs
+    try:
+        async with application.state.ocr_limit:
+            cache.mkdir(parents=True, exist_ok=True)
+            with TemporaryDirectory(prefix="maintidoc-ocr-") as directory:
+                working = Path(directory)
+                prefix = working / "image"
+                with fail_after(60):
+                    inventory = await run_process(["pdfimages", "-list", str(path)])
+                pages: dict[int, list[str]] = {}
+                sources: dict[tuple[str, ...], str] = {}
+                for row in image_rows(inventory.stdout.decode()):
+                    page, index = int(row[0]), int(row[1])
+                    if (cache / f"{page}.txt").is_file():
+                        continue
+                    object_id = tuple(row[10:12])
+                    image = f"{prefix}-{index:03d}.png"
+                    if len(object_id) == 2 and all(part.isdecimal() for part in object_id):
+                        image = sources.setdefault(object_id, image)
+                    pages.setdefault(page, []).append(image)
+
+                if pages:
+                    with fail_after(90):
+                        await run_process(["pdfimages", "-png", str(path), str(prefix)])
+                    manifest = working / "pages.json"
+                    manifest.write_text(json.dumps(pages), encoding="utf-8")
+                    with fail_after(900):
+                        await run_process(["node", str(BACKEND_DIRECTORY / "ocr.mjs"), "--index", str(manifest), str(cache)])
+
+                if image_cache(path) != cache:
+                    raise OSError("Le PDF a changé pendant l’OCR.")
+                (cache / "complete").touch()
+    except (OSError, subprocess.SubprocessError, TimeoutError, ValueError) as error:
+        jobs[cache] = "error"
+        logger.warning("Échec de la lecture des images de %s (%s)", path.name, type(error).__name__)
+    else:
+        jobs.pop(cache, None)
+
+
+def start_image_index(application: FastAPI, path: Path, cache: Path) -> str:
+    if (cache / "complete").is_file():
+        return "ready"
+
+    jobs = application.state.ocr_jobs
+    if cache not in jobs:
+        jobs[cache] = "indexing"
+        application.state.ocr_tasks.start_soon(index_images, application, path, cache)
+    return jobs[cache]
+
+
 def extract_image_text(path: Path, page_number: int) -> str:
     number = str(page_number)
     pdf_images = ["pdfimages", "-f", number, "-l", number]
     inventory = subprocess.run(
         [*pdf_images, "-list", str(path)], capture_output=True, text=True, check=True, timeout=15,
     )
-    images = []
-    for row in inventory.stdout.splitlines()[2:]:
-        columns = row.split()
-        if len(columns) > 2 and columns[2] == "image":
-            images.append(int(columns[1]))
+    images = [int(row[1]) for row in image_rows(inventory.stdout)]
     if not images:
         return ""
 
@@ -72,13 +156,30 @@ def extract_image_text(path: Path, page_number: int) -> str:
     return result.stdout.strip()
 
 
+def page_image_text(path: Path, page_number: int) -> str:
+    cache = image_cache(path)
+    stored = cache / f"{page_number}.txt"
+    if stored.is_file():
+        return stored.read_text(encoding="utf-8")
+    if (cache / "complete").is_file():
+        return ""
+
+    text = extract_image_text(path, page_number)
+    cache.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=cache) as temporary:
+        pending = Path(temporary) / "page.txt"
+        pending.write_text(text, encoding="utf-8")
+        pending.replace(stored)
+    return text
+
+
 def page_response(path: Path, pages: list[str], page_number: int) -> dict[str, int | str]:
     if not 1 <= page_number <= len(pages):
         raise HTTPException(status_code=404, detail="Cette page n’existe pas dans le PDF.")
 
     response = {"page": page_number, "page_count": len(pages), "text": pages[page_number - 1], "image_text": ""}
     try:
-        response["image_text"] = extract_image_text(path, page_number)
+        response["image_text"] = page_image_text(path, page_number)
     except (OSError, subprocess.SubprocessError):
         response["image_error"] = "Le texte des images n’a pas pu être lu."
 
@@ -102,11 +203,8 @@ def uploaded_pages(path: Path, document_id: UUID) -> list[str]:
     return extract_pages(path)
 
 
-def search_pages(pages: list[str], query: str) -> dict:
+def search_pages(pages: list[str], query: str, cache: Path) -> dict:
     term = " ".join(query.split())
-    if not term:
-        raise HTTPException(status_code=422, detail="Saisis un mot-clé.")
-
     pattern = re.compile(re.escape(term), re.IGNORECASE)
     results = []
     total = 0
@@ -114,6 +212,13 @@ def search_pages(pages: list[str], query: str) -> dict:
     for number, page in enumerate(pages, start=1):
         text = " ".join(page.split())
         match = pattern.search(text)
+        source = "text"
+        if not match:
+            stored = cache / f"{number}.txt"
+            if stored.is_file():
+                text = " ".join(stored.read_text(encoding="utf-8").split())
+                match = pattern.search(text)
+                source = "image"
         if not match:
             continue
 
@@ -128,9 +233,19 @@ def search_pages(pages: list[str], query: str) -> dict:
             excerpt = "…" + excerpt
         if stop < len(text):
             excerpt += "…"
-        results.append({"page": number, "excerpt": excerpt})
+        results.append({"page": number, "excerpt": excerpt, "source": source})
 
     return {"total": total, "results": results}
+
+
+async def search_document(application: FastAPI, path: Path, pages: list[str], query: str) -> dict:
+    if not query.strip():
+        raise HTTPException(status_code=422, detail="Saisis un mot-clé.")
+
+    cache = image_cache(path)
+    status = start_image_index(application, path, cache)
+    results = await run_sync(search_pages, pages, query, cache)
+    return {**results, "ocr_status": status}
 
 
 def pdf_response(path: Path, filename: str) -> FileResponse:
@@ -153,12 +268,14 @@ def get_document() -> FileResponse:
 @app.get("/document/pages/{page_number}")
 def get_manual_page(page_number: int) -> dict[str, int | str]:
     path = manual_pdf()
-    return page_response(path, extract_pages(path), page_number)
+    return page_response(path, manual_pages(pdf_version(path)), page_number)
 
 
 @app.get("/document/search")
-def search_manual(q: str = Query(min_length=1, max_length=160)) -> dict:
-    return search_pages(extract_pages(manual_pdf()), q)
+async def search_manual(request: Request, q: str = Query(min_length=1, max_length=160)) -> dict:
+    path = manual_pdf()
+    pages = await run_sync(manual_pages, pdf_version(path))
+    return await search_document(request.app, path, pages, q)
 
 
 @app.post("/documents", status_code=201)
@@ -195,8 +312,11 @@ async def upload_document(request: Request) -> dict[str, int | str]:
         pages = await run_sync(extract_pages, pdf_path)
         async with await open_file(staged / "pages.json", "w", encoding="utf-8") as file:
             await file.write(json.dumps(pages, ensure_ascii=False))
-        staged.rename(UPLOAD_DIRECTORY / document_id.hex)
+        destination = UPLOAD_DIRECTORY / document_id.hex
+        staged.rename(destination)
 
+    path = destination / "document.pdf"
+    start_image_index(request.app, path, image_cache(path))
     return {"id": str(document_id), "page_count": len(pages)}
 
 
@@ -213,6 +333,9 @@ def get_uploaded_page(document_id: UUID, page_number: int) -> dict[str, int | st
 
 
 @app.get("/documents/{document_id}/search")
-def search_uploaded_document(document_id: UUID, q: str = Query(min_length=1, max_length=160)) -> dict:
+async def search_uploaded_document(
+    request: Request, document_id: UUID, q: str = Query(min_length=1, max_length=160),
+) -> dict:
     path = uploaded_pdf(document_id)
-    return search_pages(uploaded_pages(path, document_id), q)
+    pages = await run_sync(uploaded_pages, path, document_id)
+    return await search_document(request.app, path, pages, q)

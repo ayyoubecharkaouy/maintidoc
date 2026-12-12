@@ -1,39 +1,62 @@
 'use client';
 
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 const manual = { name: 'Manuel SAN', url: '/api/document' };
 const maxPdfSize = 50_000_000;
 
 function DocumentSearch({ documentUrl }) {
+  const [submission, setSubmission] = useState(null);
   const [searching, setSearching] = useState(false);
   const [result, setResult] = useState(null);
   const [error, setError] = useState('');
 
-  async function search(event) {
+  useEffect(() => {
+    if (!submission) return;
+
+    const controller = new AbortController();
+    let timer;
+    async function loadResults() {
+      try {
+        const response = await fetch(`${documentUrl}/search?${new URLSearchParams(submission)}`, {
+          signal: controller.signal,
+        });
+        const data = await response.json().catch(() => null);
+        if (controller.signal.aborted) return;
+        if (!response.ok) {
+          setError(typeof data?.detail === 'string' ? data.detail : 'Impossible de rechercher dans ce PDF.');
+          return;
+        }
+        setResult(data);
+        if (data.ocr_status === 'indexing') timer = setTimeout(loadResults, 3000);
+      } catch {
+        if (!controller.signal.aborted) setError('Impossible de rechercher dans ce PDF.');
+      } finally {
+        if (!controller.signal.aborted) setSearching(false);
+      }
+    }
+
+    loadResults();
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, [documentUrl, submission]);
+
+  function search(event) {
     event.preventDefault();
     const q = event.currentTarget.elements.q.value.trim();
     setResult(null);
+    setError('');
     if (!q) {
+      setSubmission(null);
+      setSearching(false);
       setError('Saisis un mot-clé.');
       return;
     }
 
     setSearching(true);
-    setError('');
-    try {
-      const response = await fetch(`${documentUrl}/search?${new URLSearchParams({ q })}`);
-      const data = await response.json().catch(() => null);
-      if (!response.ok) {
-        setError(typeof data?.detail === 'string' ? data.detail : 'Impossible de rechercher dans ce PDF.');
-        return;
-      }
-      setResult(data);
-    } catch {
-      setError('Impossible de rechercher dans ce PDF.');
-    } finally {
-      setSearching(false);
-    }
+    setSubmission({ q });
   }
 
   return (
@@ -47,18 +70,21 @@ function DocumentSearch({ documentUrl }) {
       {result && (
         <div className="search-results">
           <p role="status">
-            {result.total === 0 && 'Aucune page trouvée.'}
+            {result.total === 0 && (result.ocr_status === 'indexing' ? 'Aucun résultat pour le moment.' : 'Aucune page trouvée.')}
             {result.total === 1 && '1 page trouvée.'}
             {result.total > 1 && `${result.total} pages trouvées.`}
             {result.total > result.results.length && ` Les ${result.results.length} premières sont affichées.`}
+            {result.ocr_status === 'indexing' && ' Analyse des images en cours. Les résultats se mettent à jour.'}
           </p>
+          {result.ocr_status === 'error' && <p className="document-error">La lecture des images a été interrompue.</p>}
           {result.results.length > 0 && (
             <ul>
-              {result.results.map(({ page, excerpt }) => (
+              {result.results.map(({ page, excerpt, source }) => (
                 <li key={page}>
                   <a href={`${documentUrl}#page=${page}`} target="_blank" rel="noreferrer">
                     Ouvrir la page {page}
                   </a>
+                  {source === 'image' && <span className="search-source">Texte d’image</span>}
                   <p>{excerpt}</p>
                 </li>
               ))}
