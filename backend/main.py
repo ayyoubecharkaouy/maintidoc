@@ -1,4 +1,5 @@
 import json
+import re
 import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -6,7 +7,7 @@ from uuid import UUID, uuid4
 
 from anyio import open_file
 from anyio.to_thread import run_sync
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 
 app = FastAPI(title="MaintiDoc")
@@ -14,6 +15,14 @@ BACKEND_DIRECTORY = Path(__file__).resolve().parent
 MANUAL_PATH = BACKEND_DIRECTORY.parent / "doc.pdf"
 UPLOAD_DIRECTORY = BACKEND_DIRECTORY / "uploads"
 MAX_PDF_SIZE = 50_000_000
+SEARCH_RESULT_LIMIT = 20
+
+
+def manual_pdf() -> Path:
+    if not MANUAL_PATH.is_file():
+        raise HTTPException(status_code=404, detail="Le fichier doc.pdf est introuvable.")
+
+    return MANUAL_PATH
 
 
 def extract_pages(path: Path) -> list[str]:
@@ -85,6 +94,45 @@ def uploaded_pdf(document_id: UUID) -> Path:
     return path
 
 
+def uploaded_pages(path: Path, document_id: UUID) -> list[str]:
+    saved_pages = UPLOAD_DIRECTORY / document_id.hex / "pages.json"
+    if saved_pages.is_file():
+        return json.loads(saved_pages.read_text(encoding="utf-8"))
+
+    return extract_pages(path)
+
+
+def search_pages(pages: list[str], query: str) -> dict:
+    term = " ".join(query.split())
+    if not term:
+        raise HTTPException(status_code=422, detail="Saisis un mot-clé.")
+
+    pattern = re.compile(re.escape(term), re.IGNORECASE)
+    results = []
+    total = 0
+
+    for number, page in enumerate(pages, start=1):
+        text = " ".join(page.split())
+        match = pattern.search(text)
+        if not match:
+            continue
+
+        total += 1
+        if len(results) == SEARCH_RESULT_LIMIT:
+            continue
+
+        start = max(0, match.start() - 45)
+        stop = min(len(text), match.end() + 75)
+        excerpt = text[start:stop]
+        if start:
+            excerpt = "…" + excerpt
+        if stop < len(text):
+            excerpt += "…"
+        results.append({"page": number, "excerpt": excerpt})
+
+    return {"total": total, "results": results}
+
+
 def pdf_response(path: Path, filename: str) -> FileResponse:
     return FileResponse(
         path,
@@ -98,18 +146,19 @@ def pdf_response(path: Path, filename: str) -> FileResponse:
 @app.head("/document", include_in_schema=False)
 @app.get("/document", response_class=FileResponse)
 def get_document() -> FileResponse:
-    if not MANUAL_PATH.is_file():
-        raise HTTPException(status_code=404, detail="Le fichier doc.pdf est introuvable.")
-
-    return pdf_response(MANUAL_PATH, MANUAL_PATH.name)
+    path = manual_pdf()
+    return pdf_response(path, path.name)
 
 
 @app.get("/document/pages/{page_number}")
 def get_manual_page(page_number: int) -> dict[str, int | str]:
-    if not MANUAL_PATH.is_file():
-        raise HTTPException(status_code=404, detail="Le fichier doc.pdf est introuvable.")
+    path = manual_pdf()
+    return page_response(path, extract_pages(path), page_number)
 
-    return page_response(MANUAL_PATH, extract_pages(MANUAL_PATH), page_number)
+
+@app.get("/document/search")
+def search_manual(q: str = Query(min_length=1, max_length=160)) -> dict:
+    return search_pages(extract_pages(manual_pdf()), q)
 
 
 @app.post("/documents", status_code=201)
@@ -160,6 +209,10 @@ def get_uploaded_document(document_id: UUID) -> FileResponse:
 @app.get("/documents/{document_id}/pages/{page_number}")
 def get_uploaded_page(document_id: UUID, page_number: int) -> dict[str, int | str]:
     path = uploaded_pdf(document_id)
-    saved_pages = UPLOAD_DIRECTORY / document_id.hex / "pages.json"
-    pages = json.loads(saved_pages.read_text(encoding="utf-8")) if saved_pages.is_file() else extract_pages(path)
-    return page_response(path, pages, page_number)
+    return page_response(path, uploaded_pages(path, document_id), page_number)
+
+
+@app.get("/documents/{document_id}/search")
+def search_uploaded_document(document_id: UUID, q: str = Query(min_length=1, max_length=160)) -> dict:
+    path = uploaded_pdf(document_id)
+    return search_pages(uploaded_pages(path, document_id), q)

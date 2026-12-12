@@ -113,6 +113,42 @@ body {
   font: inherit;
 }
 
+.page-form input[type='search'] {
+  flex: 1 1 14rem;
+  width: 100%;
+  max-width: 24rem;
+  min-width: 0;
+}
+
+.search-results {
+  margin-top: 12px;
+}
+
+.search-results p {
+  margin: 0;
+}
+
+.search-results ul {
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.search-results li {
+  padding: 10px 0;
+  border-top: 1px solid #d8e2e8;
+}
+
+.search-results a {
+  color: #145e66;
+  font-weight: 650;
+}
+
+.search-results li p {
+  margin-top: 4px;
+  overflow-wrap: anywhere;
+}
+
 .page-text .document-error,
 .page-result {
   margin-top: 12px;

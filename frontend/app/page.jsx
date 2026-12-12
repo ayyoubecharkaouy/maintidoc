@@ -5,6 +5,71 @@ import { useRef, useState } from 'react';
 const manual = { name: 'Manuel SAN', url: '/api/document' };
 const maxPdfSize = 50_000_000;
 
+function DocumentSearch({ documentUrl }) {
+  const [searching, setSearching] = useState(false);
+  const [result, setResult] = useState(null);
+  const [error, setError] = useState('');
+
+  async function search(event) {
+    event.preventDefault();
+    const q = event.currentTarget.elements.q.value.trim();
+    setResult(null);
+    if (!q) {
+      setError('Saisis un mot-clé.');
+      return;
+    }
+
+    setSearching(true);
+    setError('');
+    try {
+      const response = await fetch(`${documentUrl}/search?${new URLSearchParams({ q })}`);
+      const data = await response.json().catch(() => null);
+      if (!response.ok) {
+        setError(typeof data?.detail === 'string' ? data.detail : 'Impossible de rechercher dans ce PDF.');
+        return;
+      }
+      setResult(data);
+    } catch {
+      setError('Impossible de rechercher dans ce PDF.');
+    } finally {
+      setSearching(false);
+    }
+  }
+
+  return (
+    <section className="page-text" aria-label="Recherche dans le PDF">
+      <form className="page-form" role="search" onSubmit={search}>
+        <label htmlFor="document-query">Rechercher dans le PDF</label>
+        <input id="document-query" name="q" type="search" maxLength={160} placeholder="Ex. 1600-SM-LC-L" required />
+        <button type="submit" disabled={searching}>{searching ? 'Recherche…' : 'Rechercher'}</button>
+      </form>
+      {error && <p className="document-error" role="alert">{error}</p>}
+      {result && (
+        <div className="search-results">
+          <p role="status">
+            {result.total === 0 && 'Aucune page trouvée.'}
+            {result.total === 1 && '1 page trouvée.'}
+            {result.total > 1 && `${result.total} pages trouvées.`}
+            {result.total > result.results.length && ` Les ${result.results.length} premières sont affichées.`}
+          </p>
+          {result.results.length > 0 && (
+            <ul>
+              {result.results.map(({ page, excerpt }) => (
+                <li key={page}>
+                  <a href={`${documentUrl}#page=${page}`} target="_blank" rel="noreferrer">
+                    Ouvrir la page {page}
+                  </a>
+                  <p>{excerpt}</p>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
+
 function PageText({ documentUrl, pageCount }) {
   const [result, setResult] = useState(null);
   const [reading, setReading] = useState(false);
@@ -127,7 +192,8 @@ export default function Home() {
         </div>
       </header>
       {error && <p className="document-error" role="alert">{error}</p>}
-      <PageText key={activeDocument.url} documentUrl={activeDocument.url} pageCount={activeDocument.pageCount} />
+      <DocumentSearch key={`search:${activeDocument.url}`} documentUrl={activeDocument.url} />
+      <PageText key={`text:${activeDocument.url}`} documentUrl={activeDocument.url} pageCount={activeDocument.pageCount} />
       <iframe className="document-viewer" src={activeDocument.url} title={`Aperçu de ${activeDocument.name}`} />
     </main>
   );

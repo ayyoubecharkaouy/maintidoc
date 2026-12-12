@@ -15,6 +15,10 @@ const nextConfig = {
         destination: new URL('/document/pages/:page', backendUrl).href,
       },
       {
+        source: '/api/document/search',
+        destination: new URL('/document/search', backendUrl).href,
+      },
+      {
         source: '/api/documents',
         destination: new URL('/documents', backendUrl).href,
       },
@@ -25,6 +29,10 @@ const nextConfig = {
       {
         source: '/api/documents/:id/pages/:page',
         destination: new URL('/documents/:id/pages/:page', backendUrl).href,
+      },
+      {
+        source: '/api/documents/:id/search',
+        destination: new URL('/documents/:id/search', backendUrl).href,
       },
     ];
   },
