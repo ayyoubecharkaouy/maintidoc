@@ -6,6 +6,7 @@ const manual = { name: 'Manuel SAN', url: '/api/document' };
 const maxPdfSize = 50_000_000;
 
 function DocumentSearch({ documentUrl }) {
+  const [mode, setMode] = useState('keyword');
   const [submission, setSubmission] = useState(null);
   const [searching, setSearching] = useState(false);
   const [result, setResult] = useState(null);
@@ -28,7 +29,9 @@ function DocumentSearch({ documentUrl }) {
           return;
         }
         setResult(data);
-        if (data.ocr_status === 'indexing') timer = setTimeout(loadResults, 3000);
+        if (data.semantic_status !== 'error' && (data.ocr_status === 'indexing' || data.semantic_status === 'indexing')) {
+          timer = setTimeout(loadResults, 3000);
+        }
       } catch {
         if (!controller.signal.aborted) setError('Impossible de rechercher dans ce PDF.');
       } finally {
@@ -51,32 +54,45 @@ function DocumentSearch({ documentUrl }) {
     if (!q) {
       setSubmission(null);
       setSearching(false);
-      setError('Saisis un mot-clé.');
+      setError(mode === 'semantic' ? 'Saisis une question.' : 'Saisis un mot-clé.');
       return;
     }
 
     setSearching(true);
-    setSubmission({ q });
+    setSubmission(mode === 'semantic' ? { q, mode } : { q });
   }
 
   return (
     <section className="page-text" aria-label="Recherche dans le PDF">
       <form className="page-form" role="search" onSubmit={search}>
         <label htmlFor="document-query">Rechercher dans le PDF</label>
-        <input id="document-query" name="q" type="search" maxLength={160} placeholder="Ex. 1600-SM-LC-L" required />
+        <input id="document-query" name="q" type="search" maxLength={160}
+          placeholder={mode === 'semantic' ? 'Ex. Quels sont les avantages d’un SAN ?' : 'Ex. 1600-SM-LC-L'} required />
+        <select aria-label="Mode de recherche" value={mode} onChange={(event) => {
+          setMode(event.target.value);
+          setSubmission(null);
+          setSearching(false);
+          setResult(null);
+          setError('');
+        }}>
+          <option value="keyword">Par mots-clés</option>
+          <option value="semantic">Par sens</option>
+        </select>
         <button type="submit" disabled={searching}>{searching ? 'Recherche…' : 'Rechercher'}</button>
       </form>
       {error && <p className="document-error" role="alert">{error}</p>}
       {result && (
         <div className="search-results">
           <p role="status">
-            {result.total === 0 && (result.ocr_status === 'indexing' ? 'Aucun résultat pour le moment.' : 'Aucune page trouvée.')}
+            {result.total === 0 && ((result.ocr_status === 'indexing' || result.semantic_status === 'indexing') ? 'Aucun résultat pour le moment.' : 'Aucune page trouvée.')}
             {result.total === 1 && '1 page trouvée.'}
             {result.total > 1 && `${result.total} pages trouvées.`}
             {result.total > result.results.length && ` Les ${result.results.length} premières sont affichées.`}
             {result.ocr_status === 'indexing' && ' Analyse des images en cours. Les résultats se mettent à jour.'}
+            {result.semantic_status === 'indexing' && ' Préparation de la recherche par sens. Les résultats se mettent à jour.'}
           </p>
           {result.ocr_status === 'error' && <p className="document-error">La lecture des images a été interrompue.</p>}
+          {result.semantic_status === 'error' && <p className="document-error" role="alert">{result.semantic_error}</p>}
           {result.results.length > 0 && (
             <ul>
               {result.results.map(({ page, excerpt, source }) => (

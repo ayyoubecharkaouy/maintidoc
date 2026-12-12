@@ -105,12 +105,16 @@ body {
   gap: 8px;
 }
 
-.page-form input {
-  width: 5rem;
+.page-form input,
+.page-form select {
   border: 1px solid #879ca7;
   border-radius: 8px;
   padding: 10px 8px;
   font: inherit;
+}
+
+.page-form input[type='number'] {
+  width: 5rem;
 }
 
 .page-form input[type='search'] {

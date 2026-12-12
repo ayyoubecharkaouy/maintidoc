@@ -1,0 +1,140 @@
+import json
+import os
+import sqlite3
+import textwrap
+from array import array
+from contextlib import closing, contextmanager
+from functools import lru_cache
+from hashlib import sha256
+from math import isfinite
+from pathlib import Path
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+from anyio.to_thread import run_sync
+
+MODEL = "qwen3-embedding:0.6b"
+OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
+PASSAGE_LENGTH = 2400
+BATCH_SIZE = 4
+RESULT_LIMIT = 5
+
+
+class OllamaError(Exception):
+    pass
+
+
+def embed(texts: list[str], timeout: int) -> list[array]:
+    request = Request(
+        f"{OLLAMA_URL}/api/embed",
+        data=json.dumps({"model": MODEL, "input": texts}).encode(),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urlopen(request, timeout=timeout) as response:
+            payload = json.load(response)
+    except HTTPError as error:
+        if error.code == 404:
+            raise OllamaError(f"Le modèle est introuvable. Lance ollama pull {MODEL}.") from error
+        raise OllamaError("Ollama n’a pas pu analyser ce texte.") from error
+    except OSError as error:
+        raise OllamaError("Ollama ne répond pas. Démarre Ollama puis réessaie.") from error
+    except ValueError as error:
+        raise OllamaError("La réponse d’Ollama est illisible.") from error
+
+    try:
+        vectors = [array("f", values) for values in payload["embeddings"]]
+        if len(vectors) != len(texts) or any(not vector or not all(map(isfinite, vector)) for vector in vectors):
+            raise ValueError("Embeddings incomplets")
+    except (KeyError, TypeError, ValueError, OverflowError) as error:
+        raise OllamaError("Ollama a renvoyé des données incomplètes.") from error
+    return vectors
+
+
+@lru_cache(maxsize=32)
+def query_vector(query: str) -> array:
+    instruction = "Given a maintenance question, retrieve passages from technical manuals that answer it."
+    return embed([f"Instruct: {instruction}\nQuery: {query}"], timeout=25)[0]
+
+
+@contextmanager
+def database(path: Path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(path)) as connection, connection:
+        connection.execute("CREATE TABLE IF NOT EXISTS embeddings (fingerprint TEXT PRIMARY KEY, vector BLOB NOT NULL)")
+        yield connection
+
+
+def save_vectors(path: Path, batch: list[tuple[str, str]]) -> None:
+    vectors = embed([text for _, text in batch], timeout=120)
+    rows = [(fingerprint, vector.tobytes()) for (fingerprint, _), vector in zip(batch, vectors, strict=True)]
+    with database(path) as connection:
+        connection.executemany("INSERT OR REPLACE INTO embeddings VALUES (?, ?)", rows)
+
+
+def rank_pages(
+    pages: list[str], cache: Path, index: Path, query: array,
+) -> tuple[list[dict[str, int | str]], list[tuple[str, str]]]:
+    with database(index) as connection:
+        vectors = {
+            fingerprint: array("f", raw)
+            for fingerprint, raw in connection.execute("SELECT fingerprint, vector FROM embeddings")
+        }
+
+    missing = {}
+    best = {}
+    for page, native_text in enumerate(pages, start=1):
+        ocr = cache / f"{page}.txt"
+        sources = [("text", native_text)]
+        if ocr.is_file():
+            sources.append(("image", ocr.read_text(encoding="utf-8")))
+
+        for source, text in sources:
+            for passage in textwrap.wrap(" ".join(text.split()), width=PASSAGE_LENGTH, break_on_hyphens=False):
+                fingerprint = sha256(passage.encode()).hexdigest()
+                vector = vectors.get(fingerprint)
+                if vector is None or len(vector) != len(query):
+                    missing.setdefault(fingerprint, passage)
+                    continue
+
+                # Ollama returns vectors normalized to unit length.
+                score = sum(left * right for left, right in zip(query, vector, strict=True))
+                if page not in best or score > best[page][0]:
+                    excerpt = passage[:230].rstrip()
+                    if len(passage) > 230:
+                        excerpt += "…"
+                    best[page] = (score, {"page": page, "excerpt": excerpt, "source": source})
+
+    ranked = sorted(best.values(), key=lambda item: item[0], reverse=True)
+    return [result for _, result in ranked[:RESULT_LIMIT]], list(missing.items())
+
+
+async def index_passages(state, index: Path, passages: list[tuple[str, str]]) -> None:
+    try:
+        async with state.embedding_limit:
+            for offset in range(0, len(passages), BATCH_SIZE):
+                await run_sync(save_vectors, index, passages[offset:offset + BATCH_SIZE], abandon_on_cancel=True)
+    except (OllamaError, OSError, sqlite3.Error) as error:
+        state.embedding_jobs[index] = str(error) if isinstance(error, OllamaError) else "Impossible d’enregistrer les passages analysés."
+    else:
+        state.embedding_jobs.pop(index, None)
+
+
+async def search(state, cache: Path, pages: list[str], query: str) -> dict:
+    vector = await run_sync(query_vector, query, abandon_on_cancel=True)
+    index = cache / f"{MODEL.replace(':', '-')}.sqlite3"
+    results, missing = await run_sync(rank_pages, pages, cache, index, vector)
+    response = {"total": len(results), "results": results, "semantic_status": "ready"}
+    if not missing:
+        return response
+
+    job = state.embedding_jobs.get(index)
+    if job is None:
+        state.embedding_jobs[index] = "indexing"
+        state.tasks.start_soon(index_passages, state, index, missing)
+    elif job != "indexing":
+        state.embedding_jobs.pop(index, None)
+        return {**response, "semantic_status": "error", "semantic_error": job}
+
+    return {**response, "semantic_status": "indexing"}

@@ -7,12 +7,18 @@ from functools import lru_cache
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Literal
 from uuid import UUID, uuid4
 
 from anyio import CapacityLimiter, create_task_group, fail_after, open_file, run_process
 from anyio.to_thread import run_sync
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse
+
+if __package__:
+    from . import semantic
+else:
+    import semantic
 
 BACKEND_DIRECTORY = Path(__file__).resolve().parent
 MANUAL_PATH = BACKEND_DIRECTORY.parent / "doc.pdf"
@@ -26,9 +32,11 @@ logger = logging.getLogger(__name__)
 @asynccontextmanager
 async def lifespan(application: FastAPI):
     async with create_task_group() as tasks:
-        application.state.ocr_tasks = tasks
+        application.state.tasks = tasks
         application.state.ocr_jobs = {}
         application.state.ocr_limit = CapacityLimiter(1)
+        application.state.embedding_jobs = {}
+        application.state.embedding_limit = CapacityLimiter(1)
         yield
         tasks.cancel_scope.cancel()
 
@@ -128,7 +136,7 @@ def start_image_index(application: FastAPI, path: Path, cache: Path) -> str:
     jobs = application.state.ocr_jobs
     if cache not in jobs:
         jobs[cache] = "indexing"
-        application.state.ocr_tasks.start_soon(index_images, application, path, cache)
+        application.state.tasks.start_soon(index_images, application, path, cache)
     return jobs[cache]
 
 
@@ -238,13 +246,23 @@ def search_pages(pages: list[str], query: str, cache: Path) -> dict:
     return {"total": total, "results": results}
 
 
-async def search_document(application: FastAPI, path: Path, pages: list[str], query: str) -> dict:
-    if not query.strip():
-        raise HTTPException(status_code=422, detail="Saisis un mot-clé.")
+async def search_document(
+    application: FastAPI, path: Path, pages: list[str], query: str, mode: Literal["keyword", "semantic"],
+) -> dict:
+    query = query.strip()
+    if not query:
+        detail = "Saisis une question." if mode == "semantic" else "Saisis un mot-clé."
+        raise HTTPException(status_code=422, detail=detail)
 
     cache = image_cache(path)
     status = start_image_index(application, path, cache)
-    results = await run_sync(search_pages, pages, query, cache)
+    if mode == "semantic":
+        try:
+            results = await semantic.search(application.state, cache, pages, query)
+        except semantic.OllamaError as error:
+            raise HTTPException(status_code=503, detail=str(error)) from error
+    else:
+        results = await run_sync(search_pages, pages, query, cache)
     return {**results, "ocr_status": status}
 
 
@@ -272,10 +290,12 @@ def get_manual_page(page_number: int) -> dict[str, int | str]:
 
 
 @app.get("/document/search")
-async def search_manual(request: Request, q: str = Query(min_length=1, max_length=160)) -> dict:
+async def search_manual(
+    request: Request, q: str = Query(min_length=1, max_length=160), mode: Literal["keyword", "semantic"] = "keyword",
+) -> dict:
     path = manual_pdf()
     pages = await run_sync(manual_pages, pdf_version(path))
-    return await search_document(request.app, path, pages, q)
+    return await search_document(request.app, path, pages, q, mode)
 
 
 @app.post("/documents", status_code=201)
@@ -335,7 +355,8 @@ def get_uploaded_page(document_id: UUID, page_number: int) -> dict[str, int | st
 @app.get("/documents/{document_id}/search")
 async def search_uploaded_document(
     request: Request, document_id: UUID, q: str = Query(min_length=1, max_length=160),
+    mode: Literal["keyword", "semantic"] = "keyword",
 ) -> dict:
     path = uploaded_pdf(document_id)
     pages = await run_sync(uploaded_pages, path, document_id)
-    return await search_document(request.app, path, pages, q)
+    return await search_document(request.app, path, pages, q, mode)
