@@ -37,24 +37,54 @@ body {
 .document-header h1 {
   margin: 0;
   font-size: clamp(1.5rem, 4vw, 2rem);
+  overflow-wrap: anywhere;
 }
 
-.document-header a {
+.document-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.document-actions a,
+.document-actions button {
+  border: 1px solid #145e66;
   border-radius: 8px;
   padding: 10px 14px;
   background: #145e66;
   color: white;
-  font-weight: 600;
+  font: inherit;
+  font-weight: 650;
   text-decoration: none;
+  cursor: pointer;
 }
 
-.document-header a:hover {
+.document-actions a:hover {
   background: #0e4c54;
 }
 
-.document-header a:focus-visible {
+.document-actions button {
+  background: white;
+  color: #145e66;
+}
+
+.document-actions button:enabled:hover {
+  background: #e3f2f3;
+}
+
+.document-actions button:disabled {
+  opacity: 0.65;
+  cursor: default;
+}
+
+.document-actions :focus-visible {
   outline: 2px solid #145e66;
   outline-offset: 3px;
+}
+
+.document-error {
+  margin: 0;
+  color: #961e29;
 }
 
 .document-viewer {

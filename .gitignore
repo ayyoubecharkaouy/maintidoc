@@ -13,3 +13,4 @@ __pycache__/
 # Manuel téléchargé et fichiers générés à partir du PDF
 /doc.pdf
 /corpus-san/
+/backend/uploads/
