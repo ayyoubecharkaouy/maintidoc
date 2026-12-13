@@ -6,16 +6,22 @@ from pathlib import Path
 from anyio.to_thread import run_sync
 
 if __package__:
-    from .lexical import lexical_ranking
+    from .lexical import WORD, canonical_term, lexical_ranking
     from .semantic import OllamaError, ollama_request
 else:
-    from lexical import lexical_ranking
+    from lexical import WORD, canonical_term, lexical_ranking
     from semantic import OllamaError, ollama_request
 
 MODEL = os.environ.get("OLLAMA_ANSWER_MODEL", "qwen2.5:1.5b")
 CACHE_SIZE = 32
 CONTEXT_LENGTH = 1100
 SECTION_HEADING = re.compile(r"^[ \t]*\d+(?:\.\d+)+[ \t]+(\S[^\n]*)", re.MULTILINE)
+LIST_MEMBER = r"[^\W\d_]+(?:[ -][^\W\d_]+){0,3}"
+DESCRIBED_LIST = re.compile(
+    rf"\b(?:describes|lists|décrit|énumère)\s+"
+    rf"(?P<items>{LIST_MEMBER}(?:,\s+{LIST_MEMBER})+,?\s+(?:and|et)\s+{LIST_MEMBER})(?=[,.;:]|$)",
+    re.IGNORECASE,
+)
 NO_ANSWER = "AUCUNE_REPONSE"
 INSTRUCTIONS = (
     "Réponds directement à la question en une ou deux phrases en français. "
@@ -34,8 +40,14 @@ def generate(question: str, pages: list[str], cache: Path, hits: list[dict]) -> 
         offset = text.find(excerpt.strip("…"))
         start = max(0, offset - 120)
         passage = text[start:start + CONTEXT_LENGTH] if offset >= 0 else excerpt
-        headings = [" ".join(title.split()) for title in SECTION_HEADING.findall(raw_text)] if source == "text" else []
-        context.append({"page": page, "source": source, "text": passage, "headings": [title for title in headings if title in passage]})
+        sections = {}
+        if source == "text":
+            for heading in SECTION_HEADING.finditer(raw_text):
+                title = " ".join(heading[1].split())
+                if title in passage:
+                    paragraph = re.split(r"\n[ \t]*\n", raw_text[heading.end():].lstrip(), maxsplit=1)[0]
+                    sections[title] = " ".join(paragraph.split())
+        context.append({"page": page, "source": source, "text": passage, "sections": sections})
 
     # Among passages covering the question terms, prefer a section whose heading matches the question.
     matching_pages = {item["page"] for item in lexical_ranking(
@@ -44,10 +56,14 @@ def generate(question: str, pages: list[str], cache: Path, hits: list[dict]) -> 
     matching_sections = lexical_ranking(question, (
         (item["page"], item["source"], heading)
         for item in context if item["page"] in matching_pages
-        for heading in item["headings"]
+        for heading in item["sections"]
     ))
     preferred = matching_sections[0]["page"] if matching_sections and context[0]["source"] == "text" else context[0]["page"]
     context.sort(key=lambda item: item["page"] != preferred)
+
+    items = component_list(question, context[0]["sections"])
+    if items:
+        return {"status": "ready", "text": f"Le manuel indique « {items} ».", "pages": [preferred]}
 
     selections = [context[:1], context] if len(context) > 1 else [context]
     for selection in selections:
@@ -55,6 +71,20 @@ def generate(question: str, pages: list[str], cache: Path, hits: list[dict]) -> 
         if text and text.rstrip(".").upper() != NO_ANSWER:
             return {"status": "ready", "text": text, "pages": [item["page"] for item in selection]}
     return {"status": "insufficient"}
+
+
+def component_list(question: str, sections: dict[str, str]) -> str | None:
+    terms = {canonical_term(token) for token in WORD.findall(question)}
+    if not {"component", "compose"} <= terms:
+        return None
+
+    for title, paragraph in sections.items():
+        if not any(canonical_term(token) == "component" for token in WORD.findall(title)):
+            continue
+        match = DESCRIBED_LIST.search(paragraph)
+        if match and any(canonical_term(token) == "component" for token in WORD.findall(match["items"])):
+            return match["items"]
+    return None
 
 
 def ask(question: str, excerpts: list[str]) -> str:
