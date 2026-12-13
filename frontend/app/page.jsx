@@ -70,6 +70,9 @@ function DocumentSearch({ documentUrl }) {
     setSubmission(mode === 'semantic' ? { q, mode } : { q });
   }
 
+  const pending = result && isSearchPending(result);
+  const showResults = result && (!result.semantic_status || (!pending && result.semantic_status !== 'error'));
+
   return (
     <section className="page-text" aria-label="Recherche dans le PDF">
       <form className="page-form" role="search" onSubmit={search}>
@@ -92,17 +95,19 @@ function DocumentSearch({ documentUrl }) {
       {result && (
         <div className="search-results">
           <p role="status">
-            {result.total === 0 && (isSearchPending(result) ? 'Aucun résultat pour le moment.' : 'Aucune page trouvée.')}
-            {result.total === 1 && '1 page trouvée.'}
-            {result.total > 1 && `${result.total} pages trouvées.`}
-            {result.total > result.results.length && ` Les ${result.results.length} premières sont affichées.`}
-            {result.ocr_status === 'indexing' && isSearchPending(result) && ' Analyse des images en cours. Les résultats se mettent à jour.'}
+            {showResults && result.total === 0 && (pending ? 'Aucun résultat pour le moment.' : 'Aucune page trouvée.')}
+            {showResults && result.total === 1 && '1 page trouvée.'}
+            {showResults && result.total > 1 && `${result.total} pages trouvées.`}
+            {showResults && result.total > result.results.length && ` Les ${result.results.length} premières sont affichées.`}
+            {result.ocr_status === 'indexing' && pending && ' Analyse des images en cours.'}
             {result.semantic_status === 'loading' && ' Ollama prépare le modèle et la question. La recherche reprendra automatiquement.'}
-            {result.semantic_status === 'indexing' && ' Préparation de la recherche par sens. Les résultats se mettent à jour.'}
+            {result.semantic_status === 'indexing' && ' Préparation de la recherche par sens.'}
+            {pending && result.semantic_progress &&
+              ` ${result.semantic_progress.indexed} passages analysés sur ${result.semantic_progress.total}.`}
           </p>
           {result.ocr_status === 'error' && <p className="document-error">La lecture des images a été interrompue.</p>}
           {result.semantic_status === 'error' && <p className="document-error" role="alert">{result.semantic_error}</p>}
-          {result.results.length > 0 && (
+          {showResults && result.results.length > 0 && (
             <ul>
               {result.results.map(({ page, excerpt, source }) => (
                 <li key={page}>

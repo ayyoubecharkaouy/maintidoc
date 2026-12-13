@@ -104,8 +104,8 @@ def save_vectors(path: Path, batch: list[tuple[str, str]]) -> None:
 
 
 def rank_pages(
-    pages: list[str], cache: Path, index: Path, query: array,
-) -> tuple[list[dict[str, int | str]], list[tuple[str, str]]]:
+    pages: list[str], cache: Path, index: Path, query: array, ocr_pending: bool,
+) -> tuple[list[dict[str, int | str]], list[tuple[str, str]], dict[str, int]]:
     with database(index) as connection:
         vectors = {
             fingerprint: array("f", raw)
@@ -113,7 +113,8 @@ def rank_pages(
         }
 
     missing = {}
-    best = {}
+    indexed = set()
+    candidates = []
     for page, native_text in enumerate(pages, start=1):
         ocr = cache / f"{page}.txt"
         sources = [("text", native_text)]
@@ -128,16 +129,25 @@ def rank_pages(
                     missing.setdefault(fingerprint, passage)
                     continue
 
-                # Ollama returns vectors normalized to unit length.
-                score = sum(left * right for left, right in zip(query, vector, strict=True))
-                if page not in best or score > best[page][0]:
-                    excerpt = passage[:230].rstrip()
-                    if len(passage) > 230:
-                        excerpt += "…"
-                    best[page] = (score, {"page": page, "excerpt": excerpt, "source": source})
+                indexed.add(fingerprint)
+                candidates.append((page, source, passage, vector))
+
+    progress = {"indexed": len(indexed), "total": len(indexed) + len(missing)}
+    if missing or ocr_pending:
+        return [], list(missing.items()), progress
+
+    best = {}
+    for page, source, passage, vector in candidates:
+        # Ollama returns vectors normalized to unit length.
+        score = sum(left * right for left, right in zip(query, vector, strict=True))
+        if page not in best or score > best[page][0]:
+            excerpt = passage[:230].rstrip()
+            if len(passage) > 230:
+                excerpt += "…"
+            best[page] = (score, {"page": page, "excerpt": excerpt, "source": source})
 
     ranked = sorted(best.values(), key=lambda item: item[0], reverse=True)
-    return [result for _, result in ranked[:RESULT_LIMIT]], list(missing.items())
+    return [result for _, result in ranked[:RESULT_LIMIT]], [], progress
 
 
 async def index_passages(state, index: Path, passages: list[tuple[str, str]]) -> None:
@@ -151,7 +161,7 @@ async def index_passages(state, index: Path, passages: list[tuple[str, str]]) ->
         state.embedding_jobs.pop(index, None)
 
 
-async def search(state, cache: Path, pages: list[str], query: str) -> dict:
+async def search(state, cache: Path, pages: list[str], query: str, *, ocr_pending: bool) -> dict:
     vector = state.query_vectors.get(query)
     if vector is None:
         if query not in state.query_jobs:
@@ -164,8 +174,8 @@ async def search(state, cache: Path, pages: list[str], query: str) -> dict:
 
     state.query_vectors.move_to_end(query)
     index = cache / f"{MODEL.replace(':', '-')}.sqlite3"
-    results, missing = await run_sync(rank_pages, pages, cache, index, vector)
-    response = {"total": len(results), "results": results, "semantic_status": "ready"}
+    results, missing, progress = await run_sync(rank_pages, pages, cache, index, vector, ocr_pending)
+    response = {"total": len(results), "results": results, "semantic_status": "ready", "semantic_progress": progress}
     if not missing:
         return response
 

@@ -261,7 +261,7 @@ async def search_document(
     status = start_image_index(application, path, cache)
     if mode == "semantic":
         try:
-            results = await semantic.search(application.state, cache, pages, query)
+            results = await semantic.search(application.state, cache, pages, query, ocr_pending=status == "indexing")
         except semantic.OllamaError as error:
             raise HTTPException(status_code=503, detail=str(error)) from error
     else:
