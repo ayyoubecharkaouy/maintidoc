@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import Maintenance from './maintenance';
+import SessionGate from './session';
 
 const manual = { name: 'Manuel SAN', url: '/api/document' };
 const maxPdfSize = 50_000_000;
@@ -11,7 +12,7 @@ function isSearchPending(result) {
     result.semantic_status === 'loading' || result.semantic_status === 'indexing');
 }
 
-function DocumentSearch({ documentUrl }) {
+function DocumentSearch({ documentUrl, onExpired }) {
   const [mode, setMode] = useState('keyword');
   const [submission, setSubmission] = useState(null);
   const [searching, setSearching] = useState(false);
@@ -31,6 +32,10 @@ function DocumentSearch({ documentUrl }) {
         });
         const data = await response.json().catch(() => null);
         if (controller.signal.aborted) return;
+        if (response.status === 401) {
+          onExpired();
+          return;
+        }
         if (!response.ok) {
           setResult(null);
           setError(typeof data?.detail === 'string' ? data.detail : 'Impossible de rechercher dans ce PDF.');
@@ -53,7 +58,7 @@ function DocumentSearch({ documentUrl }) {
       controller.abort();
       clearTimeout(timer);
     };
-  }, [documentUrl, submission]);
+  }, [documentUrl, onExpired, submission]);
 
   function search(event) {
     event.preventDefault();
@@ -146,7 +151,7 @@ function DocumentSearch({ documentUrl }) {
   );
 }
 
-function PageText({ documentUrl, pageCount }) {
+function PageText({ documentUrl, pageCount, onExpired }) {
   const [result, setResult] = useState(null);
   const [reading, setReading] = useState(false);
   const [error, setError] = useState('');
@@ -159,8 +164,12 @@ function PageText({ documentUrl, pageCount }) {
     setError('');
 
     try {
-      const response = await fetch(`${documentUrl}/pages/${page}`);
+      const response = await fetch(`${documentUrl}/pages/${page}`, { cache: 'no-store' });
       const data = await response.json().catch(() => null);
+      if (response.status === 401) {
+        onExpired();
+        return;
+      }
       if (!response.ok) {
         setError(typeof data?.detail === 'string' ? data.detail : 'Impossible de lire cette page.');
         return;
@@ -199,7 +208,7 @@ function PageText({ documentUrl, pageCount }) {
   );
 }
 
-export default function Home() {
+function Workspace({ session, onExpired, logout, busy, error: sessionError }) {
   const fileInput = useRef(null);
   const [activeDocument, setActiveDocument] = useState(manual);
   const [uploading, setUploading] = useState(false);
@@ -224,9 +233,13 @@ export default function Home() {
     try {
       const response = await fetch('/api/documents', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/pdf' },
+        headers: { 'Content-Type': 'application/pdf', 'X-CSRF-Token': session.csrf_token },
         body: file,
       });
+      if (response.status === 401) {
+        onExpired();
+        return;
+      }
       if (!response.ok) {
         const result = await response.json().catch(() => null);
         setError(typeof result?.detail === 'string' ? result.detail : 'Impossible d’envoyer ce PDF.');
@@ -246,7 +259,7 @@ export default function Home() {
     <main className="document-page">
       <header className="document-header">
         <div>
-          <p>MaintiDoc</p>
+          <p>MaintiDoc · {session.username} · {session.role === 'technician' ? 'Technicien' : 'Lecteur'}</p>
           <h1>{activeDocument.name}</h1>
         </div>
         <div className="document-actions">
@@ -265,13 +278,20 @@ export default function Home() {
           <a href={activeDocument.url} target="_blank" rel="noreferrer">
             Ouvrir le PDF
           </a>
+          <button type="button" onClick={logout} disabled={busy}>Se déconnecter</button>
         </div>
       </header>
+      {sessionError && <p className="document-error" role="alert">{sessionError}</p>}
       {error && <p className="document-error" role="alert">{error}</p>}
-      <DocumentSearch key={`search:${activeDocument.url}`} documentUrl={activeDocument.url} />
-      <PageText key={`text:${activeDocument.url}`} documentUrl={activeDocument.url} pageCount={activeDocument.pageCount} />
-      <Maintenance />
+      <DocumentSearch key={`search:${activeDocument.url}`} documentUrl={activeDocument.url} onExpired={onExpired} />
+      <PageText key={`text:${activeDocument.url}`} documentUrl={activeDocument.url} pageCount={activeDocument.pageCount}
+        onExpired={onExpired} />
+      <Maintenance session={session} onExpired={onExpired} />
       <iframe className="document-viewer" src={activeDocument.url} title={`Aperçu de ${activeDocument.name}`} />
     </main>
   );
+}
+
+export default function Home() {
+  return <SessionGate>{(state) => <Workspace {...state} />}</SessionGate>;
 }

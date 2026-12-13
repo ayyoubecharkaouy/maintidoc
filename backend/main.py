@@ -8,12 +8,12 @@ from functools import lru_cache, partial
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 from anyio import CapacityLimiter, create_task_group, fail_after, open_file, run_process
 from anyio.to_thread import run_sync
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse
 
 if __package__:
@@ -61,6 +61,18 @@ async def lifespan(application: FastAPI):
 app = FastAPI(title="MaintiDoc", lifespan=lifespan)
 app.include_router(auth.router)
 app.include_router(maintenance_api.router)
+
+
+PRIVATE_CACHE = {"Cache-Control": "private, no-store"}
+
+
+async def private_response(response: Response) -> None:
+    response.headers.update(PRIVATE_CACHE)
+
+
+documents = APIRouter(dependencies=[Depends(auth.require_session), Depends(private_response)])
+DocumentSession = Annotated[auth.Session, Depends(auth.require_session)]
+UploadSession = Annotated[auth.Session, Depends(auth.require_csrf)]
 
 
 def manual_pdf() -> Path:
@@ -239,13 +251,24 @@ def page_response(path: Path, pages: list[str], page_number: int) -> dict[str, i
     return response
 
 
-def uploaded_pdf(document_id: UUID) -> Path:
+def upload_paths(document_id: UUID) -> tuple[Path, Path]:
     directory = UPLOAD_DIRECTORY / document_id.hex
-    path = directory / "document.pdf" if directory.is_dir() else directory.with_suffix(".pdf")
-    if not path.is_file():
-        raise HTTPException(status_code=404, detail="Ce PDF est introuvable.")
+    if directory.is_dir():
+        return directory / "document.pdf", directory / "owner.txt"
+    return directory.with_suffix(".pdf"), directory.with_suffix(".owner")
 
-    return path
+
+def uploaded_pdf(document_id: UUID, session: DocumentSession) -> Path:
+    path, owner = upload_paths(document_id)
+    try:
+        if owner.read_text(encoding="utf-8") == session.username and path.is_file():
+            return path
+    except (FileNotFoundError, UnicodeError):
+        pass
+    raise HTTPException(status_code=404, detail="Ce PDF est introuvable.", headers=PRIVATE_CACHE)
+
+
+UploadedPDF = Annotated[Path, Depends(uploaded_pdf)]
 
 
 def uploaded_pages(path: Path, document_id: UUID) -> list[str]:
@@ -383,24 +406,24 @@ def pdf_response(path: Path, filename: str) -> FileResponse:
         media_type="application/pdf",
         filename=filename,
         content_disposition_type="inline",
-        headers={"Cache-Control": "no-cache"},
+        headers=PRIVATE_CACHE,
     )
 
 
-@app.head("/document", include_in_schema=False)
-@app.get("/document", response_class=FileResponse)
+@documents.head("/document", include_in_schema=False)
+@documents.get("/document", response_class=FileResponse)
 def get_document() -> FileResponse:
     path = manual_pdf()
     return pdf_response(path, path.name)
 
 
-@app.get("/document/pages/{page_number}")
+@documents.get("/document/pages/{page_number}")
 def get_manual_page(page_number: int) -> dict[str, int | str]:
     path = manual_pdf()
     return page_response(path, manual_pages(pdf_version(path)), page_number)
 
 
-@app.get("/document/search")
+@documents.get("/document/search")
 async def search_manual(
     request: Request, q: str = Query(min_length=1, max_length=160), mode: Literal["keyword", "semantic"] = "keyword",
     answer: bool = False,
@@ -410,8 +433,8 @@ async def search_manual(
     return await search_document(request.app, path, pages, q, mode, answer=answer)
 
 
-@app.post("/documents", status_code=201)
-async def upload_document(request: Request) -> dict[str, int | str]:
+@documents.post("/documents", status_code=201)
+async def upload_document(request: Request, session: UploadSession) -> dict[str, int | str]:
     content_type = request.headers.get("content-type", "").partition(";")[0].strip().lower()
     if content_type != "application/pdf":
         raise HTTPException(status_code=415, detail="Choisis un fichier PDF.")
@@ -423,11 +446,11 @@ async def upload_document(request: Request) -> dict[str, int | str]:
     document_id = uuid4()
     size = 0
     header = bytearray()
-    UPLOAD_DIRECTORY.mkdir(exist_ok=True)
+    UPLOAD_DIRECTORY.mkdir(exist_ok=True, mode=0o700)
 
     with TemporaryDirectory(dir=UPLOAD_DIRECTORY) as temporary:
         staged = Path(temporary) / "upload"
-        staged.mkdir()
+        staged.mkdir(mode=0o700)
         pdf_path = staged / "document.pdf"
         async with await open_file(pdf_path, "wb") as file:
             async for chunk in request.stream():
@@ -444,6 +467,8 @@ async def upload_document(request: Request) -> dict[str, int | str]:
         pages = await run_sync(extract_pages, pdf_path)
         async with await open_file(staged / "pages.json", "w", encoding="utf-8") as file:
             await file.write(json.dumps(pages, ensure_ascii=False))
+        async with await open_file(staged / "owner.txt", "w", encoding="utf-8") as file:
+            await file.write(session.username)
         destination = UPLOAD_DIRECTORY / document_id.hex
         staged.rename(destination)
 
@@ -452,23 +477,24 @@ async def upload_document(request: Request) -> dict[str, int | str]:
     return {"id": str(document_id), "page_count": len(pages)}
 
 
-@app.head("/documents/{document_id}", include_in_schema=False)
-@app.get("/documents/{document_id}", response_class=FileResponse)
-def get_uploaded_document(document_id: UUID) -> FileResponse:
-    return pdf_response(uploaded_pdf(document_id), "document.pdf")
+@documents.head("/documents/{document_id}", include_in_schema=False)
+@documents.get("/documents/{document_id}", response_class=FileResponse)
+def get_uploaded_document(path: UploadedPDF) -> FileResponse:
+    return pdf_response(path, "document.pdf")
 
 
-@app.get("/documents/{document_id}/pages/{page_number}")
-def get_uploaded_page(document_id: UUID, page_number: int) -> dict[str, int | str]:
-    path = uploaded_pdf(document_id)
+@documents.get("/documents/{document_id}/pages/{page_number}")
+def get_uploaded_page(document_id: UUID, page_number: int, path: UploadedPDF) -> dict[str, int | str]:
     return page_response(path, uploaded_pages(path, document_id), page_number)
 
 
-@app.get("/documents/{document_id}/search")
+@documents.get("/documents/{document_id}/search")
 async def search_uploaded_document(
-    request: Request, document_id: UUID, q: str = Query(min_length=1, max_length=160),
+    request: Request, document_id: UUID, path: UploadedPDF, q: str = Query(min_length=1, max_length=160),
     mode: Literal["keyword", "semantic"] = "keyword", answer: bool = False,
 ) -> dict:
-    path = uploaded_pdf(document_id)
     pages = await run_sync(uploaded_pages, path, document_id)
     return await search_document(request.app, path, pages, q, mode, answer=answer)
+
+
+app.include_router(documents)

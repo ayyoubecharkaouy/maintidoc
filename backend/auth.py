@@ -147,7 +147,8 @@ async def require_session(request: Request) -> Session:
     token = session_token(request)
     session = await run_sync(lookup_session, token) if token else None
     if session is None:
-        raise HTTPException(status_code=401, detail="Connecte-toi pour accéder à la maintenance.")
+        raise HTTPException(status_code=401, detail="Connecte-toi pour accéder à MaintiDoc.",
+                            headers={"Cache-Control": "no-store"})
     return session
 
 

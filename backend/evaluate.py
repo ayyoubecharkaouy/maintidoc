@@ -1,14 +1,17 @@
 import argparse
 import asyncio
 import json
+import os
 import re
 import unicodedata
 from dataclasses import dataclass
+from functools import partial
+from getpass import getpass
 from pathlib import Path
 from time import monotonic, sleep
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
-from urllib.request import urlopen
+from urllib.request import HTTPCookieProcessor, Request, build_opener, urlopen
 
 
 QUESTIONS = Path(__file__).resolve().parents[1] / "questions-test.md"
@@ -84,15 +87,16 @@ def is_pending(result: dict) -> bool:
     return pending
 
 
-def search(backend_url: str, question: str, timeout: int) -> dict:
+def search(backend_url: str, question: str, timeout: int, *, opener=None) -> dict:
     params = urlencode({"q": question, "mode": "semantic", "answer": "true"})
     url = f"{backend_url.rstrip('/')}/document/search?{params}"
     deadline = monotonic() + timeout
     announced = False
     announced_timeout = False
+    open_request = opener or urlopen
     while (remaining := deadline - monotonic()) > 0:
         try:
-            with urlopen(url, timeout=min(remaining, 30)) as response:
+            with open_request(url, timeout=min(remaining, 30)) as response:
                 result = json.load(response)
         except HTTPError as error:
             with error:
@@ -122,7 +126,7 @@ def search(backend_url: str, question: str, timeout: int) -> dict:
 def evaluate(
     backend_url: str, timeout: int, *, require_top1: bool = False,
     expected_store: str | None = None, require_agent: bool = False,
-    responses: dict[str, dict] | None = None,
+    responses: dict[str, dict] | None = None, opener=None,
 ) -> int:
     cases = load_questions(QUESTIONS)
     ranks = []
@@ -133,9 +137,10 @@ def evaluate(
     agent_checks = []
     content_checks = []
     store_checks = []
+    search_question = partial(search, opener=opener) if opener else search
     for number, case in enumerate(cases, start=1):
         print(f"\n[{number}/{len(cases)}] {case.question}", flush=True)
-        result = search(backend_url, case.question, timeout) if responses is None else responses[case.question]
+        result = search_question(backend_url, case.question, timeout) if responses is None else responses[case.question]
         if require_agent and "agent" not in result:
             raise ValueError("Ce backend ne fournit pas les décisions de l’agent. Utilise --local pour tester le code actuel.")
         pages = [hit["page"] for hit in result["results"][:TOP_K]]
@@ -229,27 +234,53 @@ async def local_question(client, question: str, timeout: int) -> dict:
 
 
 async def local_responses(timeout: int) -> dict[str, dict]:
+    from unittest.mock import patch
+
     from httpx import ASGITransport, AsyncClient
 
     if __package__:
+        from . import auth
         from .main import app
     else:
+        import auth
         from main import app
 
     cases = load_questions(QUESTIONS)
     results = {}
     failure = None
-    async with app.router.lifespan_context(app), AsyncClient(transport=ASGITransport(app=app), base_url="http://maintidoc.local") as client:
-        for number, case in enumerate(cases, start=1):
-            print(f"Test local {number}/{len(cases)}…", flush=True)
-            try:
-                results[case.question] = await local_question(client, case.question, timeout)
-            except ValueError as error:
-                failure = error
-                break
+    async def benchmark_session():
+        return auth.Session(username="evaluation", role="reader", csrf_token="")
+
+    # This evaluator invokes the app in-process. HTTP servers never use this test session.
+    with patch.dict(app.dependency_overrides, {auth.require_session: benchmark_session}):
+        async with app.router.lifespan_context(app), AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://maintidoc.local",
+        ) as client:
+            for number, case in enumerate(cases, start=1):
+                print(f"Test local {number}/{len(cases)}…", flush=True)
+                try:
+                    results[case.question] = await local_question(client, case.question, timeout)
+                except ValueError as error:
+                    failure = error
+                    break
     if failure is not None:
         raise failure
     return results
+
+
+def authenticated_opener(backend_url: str, username: str, password: str):
+    open_request = build_opener(HTTPCookieProcessor()).open
+    request = Request(
+        f"{backend_url.rstrip('/')}/auth/login",
+        data=json.dumps({"username": username, "password": password}).encode(),
+        headers={"Content-Type": "application/json", "X-MaintiDoc-Login": "1"},
+    )
+    try:
+        with open_request(request, timeout=15):
+            return open_request
+    except HTTPError as error:
+        with error:
+            raise ValueError(f"Connexion à MaintiDoc refusée (HTTP {error.code}).") from error
 
 
 def main() -> int:
@@ -260,14 +291,22 @@ def main() -> int:
     parser.add_argument("--store", choices=("qdrant", "sqlite"), help="Exige cet index pour les recherches vectorielles")
     parser.add_argument("--agent", action="store_true", help="Vérifie que le modèle a choisi les outils attendus")
     parser.add_argument("--local", action="store_true", help="Teste le code actuel directement, avec ses services Qdrant et Ollama")
+    parser.add_argument("--username", default=os.getenv("MAINTIDOC_EVAL_USERNAME"),
+                        help="Compte utilisé pour tester un backend en cours d’exécution")
     options = parser.parse_args()
     if options.timeout < 1:
         parser.error("--timeout doit être supérieur à zéro.")
+    if not options.local and not options.username:
+        parser.error("Indique --username pour te connecter au backend, ou utilise --local.")
 
     try:
         responses = asyncio.run(local_responses(options.timeout)) if options.local else None
+        opener = None
+        if not options.local:
+            password = os.getenv("MAINTIDOC_EVAL_PASSWORD") or getpass("Mot de passe MaintiDoc : ")
+            opener = authenticated_opener(options.backend_url, options.username, password)
         return evaluate(options.backend_url, options.timeout, require_top1=options.top1,
-                        expected_store=options.store, require_agent=options.agent, responses=responses)
+                        expected_store=options.store, require_agent=options.agent, responses=responses, opener=opener)
     except (OSError, ValueError) as error:
         print(f"\nÉvaluation interrompue — {error}")
         return 2

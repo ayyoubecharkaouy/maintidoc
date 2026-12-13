@@ -51,6 +51,20 @@ class EvaluationTests(unittest.TestCase):
                 evaluate.search("http://localhost:8000", "Distance maximale ?", 75)
         request.assert_called_once()
 
+    def test_remote_search_reuses_the_authenticated_client(self):
+        complete = {"results": [], "answer": {"status": "insufficient"}}
+        with patch.object(evaluate, "build_opener") as build:
+            open_request = build.return_value.open
+            open_request.side_effect = [io.BytesIO(b"{}"), io.BytesIO(json.dumps(complete).encode())]
+            opener = evaluate.authenticated_opener("http://localhost:8000/", "lecteur", "mot de passe fictif")
+            self.assertEqual(evaluate.search("http://localhost:8000", "Question ?", 30, opener=opener), complete)
+        login_request = open_request.call_args_list[0].args[0]
+        self.assertEqual(login_request.full_url, "http://localhost:8000/auth/login")
+        self.assertEqual(login_request.get_method(), "POST")
+        self.assertEqual(login_request.get_header("X-maintidoc-login"), "1")
+        self.assertIsInstance(build.call_args.args[0], evaluate.HTTPCookieProcessor)
+        self.assertTrue(open_request.call_args.args[0].startswith("http://localhost:8000/document/search?"))
+
     def test_agent_check_stops_on_an_old_backend(self):
         old_response = {"results": [], "strategy": "hybrid", "answer": {"status": "ready"}}
         with patch.object(evaluate, "search", return_value=old_response) as search:
