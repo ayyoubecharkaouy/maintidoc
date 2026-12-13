@@ -4,6 +4,8 @@ from collections import Counter
 from collections.abc import Iterable
 
 WORD = re.compile(r"\bbuilt\s+on\b|[^\W_]+(?:[-_.][^\W_]+)*", re.IGNORECASE)
+REFERENCE_BOUNDARY = r"(?<![\w-])(?<!\w\.)(?:{})(?![\w-]|\.\w)"
+REFERENCE_TOKEN = re.compile(REFERENCE_BOUNDARY.format(r"[A-Za-z0-9]+(?:-[A-Za-z0-9]+){2,}"))
 STOP_WORDS = set(
     "a an au aux avec ce ces cette comment dans de des du d en est et il ils la le les leur l par pour que quel "
     "quelle quels quelles qui selon sont sur un une what which the of in and for are is to does do from how that "

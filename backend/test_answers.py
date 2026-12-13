@@ -8,8 +8,8 @@ from . import answers
 from .main import hits_on_page
 
 
-def model_answer(number, citation, text):
-    return {"message": {"content": json.dumps({"extrait": number, "citation": citation, "reponse": text})}}
+def model_answer(number, text):
+    return {"message": {"content": json.dumps({"extrait": number, "reponse": text})}}
 
 
 class AnswerEvidenceTests(TestCase):
@@ -26,7 +26,7 @@ class AnswerEvidenceTests(TestCase):
             {"page": 2, "source": "text", "excerpt": self.fact},
         ]
         with patch.object(answers, "ollama_request", return_value=model_answer(
-            1, self.fact, "Le SAN utilise deux chemins indépendants.",
+            1, "Le SAN utilise deux chemins indépendants.",
         )) as chat:
             result = answers.generate("Combien de chemins utilise le SAN ?", pages, self.cache, hits)
         self.assertEqual(result["pages"], [2])
@@ -60,17 +60,17 @@ class AnswerEvidenceTests(TestCase):
             "text": ocr,
             "panels": [{"title": "Consolidated Storage", "labels": [self.instruction]}],
         }
-        with patch.object(answers, "ollama_request", return_value=model_answer(1, "System z", "System z")):
+        with patch.object(answers, "ollama_request", return_value=model_answer(1, "System z")):
             result = answers.generate(
                 "Quels systèmes sont reliés au stockage central dans le schéma ?",
                 [""], self.cache, hits, read_image_detail=lambda page: details,
             )
-        self.assertEqual(result, {"status": "ready", "text": "System z", "pages": [1], "source_excerpt": "System z"})
+        self.assertEqual(result, {"status": "ready", "text": "System z", "pages": [1], "source_excerpt": ocr})
 
     def test_plain_maintenance_procedures_can_still_answer_questions(self):
         procedure = "Inspectez les câbles et vérifiez les voyants des ports."
         hits = [{"page": 1, "source": "text", "excerpt": procedure}]
-        with patch.object(answers, "ollama_request", return_value=model_answer(1, procedure, procedure)):
+        with patch.object(answers, "ollama_request", return_value=model_answer(1, procedure)):
             result = answers.generate("Que faut-il vérifier ?", [procedure], self.cache, hits)
         self.assertEqual(result["text"], procedure)
         self.assertEqual(result["pages"], [1])
@@ -93,13 +93,14 @@ class AnswerEvidenceTests(TestCase):
             {"page": 1, "source": "text", "excerpt": topics},
             {"page": 2, "source": "text", "excerpt": definition},
         ]
-        with patch.object(answers, "ollama_request", return_value=model_answer(2, definition, "TCP/IP.")) as chat:
+        with patch.object(answers, "ollama_request", return_value=model_answer(1, "TCP/IP.")) as chat:
             result = answers.generate("Quel protocole réseau utilise iSCSI ?", [topics, definition], self.cache, hits)
         chat.assert_called_once()
         self.assertEqual(result["pages"], [2])
         self.assertEqual(result["source_excerpt"], definition)
+        self.assertNotIn("citation", chat.call_args.args[1]["format"]["required"])
 
-        with patch.object(answers, "ollama_request", return_value=model_answer(1, definition, "TCP/IP.")):
+        with patch.object(answers, "ollama_request", return_value=model_answer(3, "TCP/IP.")):
             result = answers.generate("Quel protocole réseau utilise iSCSI ?", [topics, definition], self.cache, hits)
         self.assertEqual(result, {"status": "insufficient"})
 
@@ -108,7 +109,7 @@ class AnswerEvidenceTests(TestCase):
         definition = "A VSAN enables the logical partition of SAN switches."
         page = "\n\n".join([diagram, "Unrelated material. " * 80, definition])
         hit = {"page": 1, "source": "text", "excerpt": diagram}
-        with patch.object(answers, "ollama_request", return_value=model_answer(1, definition, "Partition logique.")):
+        with patch.object(answers, "ollama_request", return_value=model_answer(1, "Partition logique.")):
             result = answers.generate("Quelle est la partition logique dans un VSAN ?", [page], self.cache, [hit])
         self.assertEqual(result["source_excerpt"], definition)
 
@@ -118,3 +119,27 @@ class AnswerEvidenceTests(TestCase):
             "Le schéma du SAN apparaît sur cette page.", self.cache, 1, "Que montre le schéma de la page 1 ?", None,
         )
         self.assertEqual(hits, [{"page": 1, "source": "image", "excerpt": "Servers Storage"}])
+
+    def test_distance_uses_the_matching_table_row_without_calling_the_model(self):
+        first_row = "900-SM-AA-V    2 m - 15 km"
+        second_row = "800-SM-BB-L    2 m - 50 km"
+        hits = [{"page": 1, "source": "text", "excerpt": second_row}]
+        with patch.object(answers, "ollama_request") as chat:
+            result = answers.generate(
+                "Quelle est la distance maximale du câble 800-SM-BB-L ?",
+                [f"{first_row}\n{second_row}"], self.cache, hits,
+            )
+        chat.assert_not_called()
+        self.assertEqual(result["text"], "La distance maximale est de 50 km.")
+        self.assertEqual(result["source_excerpt"], "800-SM-BB-L 2 m - 50 km")
+
+    def test_missing_product_abstains_before_model_even_with_related_results(self):
+        passage = "Fibre Channel 16 Gbps provides virtual infrastructure capacity."
+        hits = [{"page": 1, "source": "text", "excerpt": passage}]
+        with patch.object(answers, "ollama_request") as chat:
+            result = answers.generate(
+                "Quel forfait mensuel le manuel donne-t-il pour le service fictif Example Storage ?",
+                [passage], self.cache, hits,
+            )
+        self.assertEqual(result, {"status": "insufficient"})
+        chat.assert_not_called()

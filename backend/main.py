@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse
 
 if __package__:
     from . import agent, answers, audit, auth, maintenance_api, semantic, workflow
-    from .lexical import lexical_ranking
+    from .lexical import REFERENCE_BOUNDARY, REFERENCE_TOKEN, lexical_ranking
 else:
     import agent
     import answers
@@ -27,7 +27,7 @@ else:
     import maintenance_api
     import semantic
     import workflow
-    from lexical import lexical_ranking
+    from lexical import REFERENCE_BOUNDARY, REFERENCE_TOKEN, lexical_ranking
 
 BACKEND_DIRECTORY = Path(__file__).resolve().parent
 MANUAL_PATH = BACKEND_DIRECTORY.parent / "doc.pdf"
@@ -35,8 +35,6 @@ UPLOAD_DIRECTORY = BACKEND_DIRECTORY / "uploads"
 OCR_DIRECTORY = BACKEND_DIRECTORY / "ocr-cache"
 MAX_PDF_SIZE = 50_000_000
 SEARCH_RESULT_LIMIT = 20
-REFERENCE_BOUNDARY = r"(?<![\w-])(?<!\w\.)(?:{})(?![\w-]|\.\w)"
-REFERENCE_TOKEN = re.compile(REFERENCE_BOUNDARY.format(r"[A-Za-z0-9]+(?:-[A-Za-z0-9]+){2,}"))
 logger = logging.getLogger(__name__)
 
 
