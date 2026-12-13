@@ -34,7 +34,7 @@ class SearchContext:
     respond: Callable[[list[dict]], dict] | None = None
 
 
-def route_question(state: SearchState) -> Literal["reference", "hybrid", "clarify"]:
+async def route_question(state: SearchState) -> Literal["reference", "hybrid", "clarify"]:
     if state["has_reference"]:
         return "reference"
     terms = {canonical_term(word) for word in WORD.findall(state["question"])}
@@ -53,7 +53,7 @@ async def search_hybrid(state: SearchState, runtime: Runtime[SearchContext]) -> 
     return {"strategy": "hybrid", "result": await runtime.context.hybrid()}
 
 
-def ask_for_detail(state: SearchState) -> dict:
+async def ask_for_detail(state: SearchState) -> dict:
     return {
         "strategy": "clarification",
         "result": {
@@ -69,7 +69,7 @@ def ask_for_detail(state: SearchState) -> dict:
     }
 
 
-def route_after_search(state: SearchState) -> Literal["answer", "__end__"]:
+async def route_after_search(state: SearchState) -> Literal["answer", "__end__"]:
     result = state["result"]
     if state["wants_answer"] and result["semantic_status"] == "ready" and result["ocr_status"] != "indexing":
         return "answer"
