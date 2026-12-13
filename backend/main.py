@@ -175,24 +175,27 @@ def extract_image_text(path: Path, page_number: int, *, detail: bool = False) ->
     return result.stdout.strip()
 
 
-def detailed_image_text(path: Path, cache: Path, page_number: int) -> str:
-    stored = cache / f"{page_number}.detail.txt"
+def diagram_details(path: Path, cache: Path, page_number: int) -> dict:
+    stored = cache / f"{page_number}.detail.json"
     try:
         if stored.is_file():
-            return stored.read_text(encoding="utf-8")
+            return json.loads(stored.read_text(encoding="utf-8"))
 
-        text = extract_image_text(path, page_number, detail=True)
+        raw = extract_image_text(path, page_number, detail=True)
+        if not raw:
+            return {}
+        details = json.loads(raw)
         if image_cache(path) != cache:
-            return ""
+            return {}
         cache.mkdir(parents=True, exist_ok=True)
         with TemporaryDirectory(dir=cache) as temporary:
-            pending = Path(temporary) / "detail.txt"
-            pending.write_text(text, encoding="utf-8")
+            pending = Path(temporary) / "detail.json"
+            pending.write_text(raw, encoding="utf-8")
             pending.replace(stored)
-        return text
-    except (OSError, subprocess.SubprocessError) as error:
+        return details
+    except (OSError, subprocess.SubprocessError, ValueError) as error:
         logger.warning("Lecture détaillée de l’image en échec, page %s (%s)", page_number, type(error).__name__)
-        return ""
+        return {}
 
 
 def page_image_text(path: Path, page_number: int) -> str:
@@ -309,9 +312,16 @@ async def search_document(
             except semantic.OllamaError as error:
                 raise HTTPException(status_code=503, detail=str(error)) from error
         if answer and results["semantic_status"] == "ready" and status != "indexing":
-            results["answer"] = answers.answer_for(
-                application.state, query, pages, cache, results["results"], partial(detailed_image_text, path, cache),
+            response = answers.answer_for(
+                application.state, query, pages, cache, results["results"], partial(diagram_details, path, cache),
             )
+            results["answer"] = response
+            if "source_excerpt" in response:
+                results["results"] = [
+                    {**hit, "excerpt": response["source_excerpt"]}
+                    if hit["source"] == "image" and hit["page"] in response["pages"] else hit
+                    for hit in results["results"]
+                ]
     else:
         pattern = re.compile(re.escape(" ".join(query.split())), re.IGNORECASE)
         results = await run_sync(search_pages, pages, pattern, cache)
