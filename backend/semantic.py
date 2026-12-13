@@ -4,7 +4,6 @@ import sqlite3
 import textwrap
 from array import array
 from contextlib import closing, contextmanager
-from functools import lru_cache
 from hashlib import sha256
 from math import isfinite
 from pathlib import Path
@@ -18,13 +17,15 @@ OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
 PASSAGE_LENGTH = 2400
 BATCH_SIZE = 4
 RESULT_LIMIT = 5
+OLLAMA_REQUEST_TIMEOUT = 600
+QUERY_CACHE_SIZE = 32
 
 
 class OllamaError(Exception):
     pass
 
 
-def embed(texts: list[str], timeout: int) -> list[array]:
+def embed(texts: list[str]) -> list[array]:
     request = Request(
         f"{OLLAMA_URL}/api/embed",
         data=json.dumps({"model": MODEL, "input": texts}).encode(),
@@ -32,12 +33,14 @@ def embed(texts: list[str], timeout: int) -> list[array]:
         method="POST",
     )
     try:
-        with urlopen(request, timeout=timeout) as response:
+        with urlopen(request, timeout=OLLAMA_REQUEST_TIMEOUT) as response:
             payload = json.load(response)
     except HTTPError as error:
         if error.code == 404:
             raise OllamaError(f"Le modèle est introuvable. Lance ollama pull {MODEL}.") from error
         raise OllamaError("Ollama n’a pas pu analyser ce texte.") from error
+    except TimeoutError as error:
+        raise OllamaError("Ollama a dépassé le délai de chargement ou d’analyse du modèle.") from error
     except OSError as error:
         raise OllamaError("Ollama ne répond pas. Démarre Ollama puis réessaie.") from error
     except ValueError as error:
@@ -52,10 +55,22 @@ def embed(texts: list[str], timeout: int) -> list[array]:
     return vectors
 
 
-@lru_cache(maxsize=32)
 def query_vector(query: str) -> array:
     instruction = "Given a maintenance question, retrieve passages from technical manuals that answer it."
-    return embed([f"Instruct: {instruction}\nQuery: {query}"], timeout=25)[0]
+    return embed([f"Instruct: {instruction}\nQuery: {query}"])[0]
+
+
+async def prepare_query(state, query: str) -> None:
+    try:
+        async with state.embedding_limit:
+            vector = await run_sync(query_vector, query, abandon_on_cancel=True)
+    except OllamaError as error:
+        state.query_jobs[query] = error
+    else:
+        state.query_vectors[query] = vector
+        if len(state.query_vectors) > QUERY_CACHE_SIZE:
+            state.query_vectors.popitem(last=False)
+        state.query_jobs.pop(query, None)
 
 
 @contextmanager
@@ -67,7 +82,7 @@ def database(path: Path):
 
 
 def save_vectors(path: Path, batch: list[tuple[str, str]]) -> None:
-    vectors = embed([text for _, text in batch], timeout=120)
+    vectors = embed([text for _, text in batch])
     rows = [(fingerprint, vector.tobytes()) for (fingerprint, _), vector in zip(batch, vectors, strict=True)]
     with database(path) as connection:
         connection.executemany("INSERT OR REPLACE INTO embeddings VALUES (?, ?)", rows)
@@ -112,8 +127,8 @@ def rank_pages(
 
 async def index_passages(state, index: Path, passages: list[tuple[str, str]]) -> None:
     try:
-        async with state.embedding_limit:
-            for offset in range(0, len(passages), BATCH_SIZE):
+        for offset in range(0, len(passages), BATCH_SIZE):
+            async with state.embedding_limit:
                 await run_sync(save_vectors, index, passages[offset:offset + BATCH_SIZE], abandon_on_cancel=True)
     except (OllamaError, OSError, sqlite3.Error) as error:
         state.embedding_jobs[index] = str(error) if isinstance(error, OllamaError) else "Impossible d’enregistrer les passages analysés."
@@ -122,7 +137,17 @@ async def index_passages(state, index: Path, passages: list[tuple[str, str]]) ->
 
 
 async def search(state, cache: Path, pages: list[str], query: str) -> dict:
-    vector = await run_sync(query_vector, query, abandon_on_cancel=True)
+    vector = state.query_vectors.get(query)
+    if vector is None:
+        if query not in state.query_jobs:
+            state.query_jobs[query] = None
+            state.tasks.start_soon(prepare_query, state, query)
+        elif state.query_jobs[query] is not None:
+            raise state.query_jobs.pop(query)
+
+        return {"total": 0, "results": [], "semantic_status": "loading"}
+
+    state.query_vectors.move_to_end(query)
     index = cache / f"{MODEL.replace(':', '-')}.sqlite3"
     results, missing = await run_sync(rank_pages, pages, cache, index, vector)
     response = {"total": len(results), "results": results, "semantic_status": "ready"}

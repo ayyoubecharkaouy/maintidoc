@@ -5,6 +5,11 @@ import { useEffect, useRef, useState } from 'react';
 const manual = { name: 'Manuel SAN', url: '/api/document' };
 const maxPdfSize = 50_000_000;
 
+function isSearchPending(result) {
+  return result.semantic_status !== 'error' && (result.ocr_status === 'indexing' ||
+    result.semantic_status === 'loading' || result.semantic_status === 'indexing');
+}
+
 function DocumentSearch({ documentUrl }) {
   const [mode, setMode] = useState('keyword');
   const [submission, setSubmission] = useState(null);
@@ -21,6 +26,7 @@ function DocumentSearch({ documentUrl }) {
       try {
         const response = await fetch(`${documentUrl}/search?${new URLSearchParams(submission)}`, {
           signal: controller.signal,
+          cache: 'no-store',
         });
         const data = await response.json().catch(() => null);
         if (controller.signal.aborted) return;
@@ -29,9 +35,7 @@ function DocumentSearch({ documentUrl }) {
           return;
         }
         setResult(data);
-        if (data.semantic_status !== 'error' && (data.ocr_status === 'indexing' || data.semantic_status === 'indexing')) {
-          timer = setTimeout(loadResults, 3000);
-        }
+        if (isSearchPending(data)) timer = setTimeout(loadResults, 3000);
       } catch {
         if (!controller.signal.aborted) setError('Impossible de rechercher dans ce PDF.');
       } finally {
@@ -84,11 +88,12 @@ function DocumentSearch({ documentUrl }) {
       {result && (
         <div className="search-results">
           <p role="status">
-            {result.total === 0 && ((result.ocr_status === 'indexing' || result.semantic_status === 'indexing') ? 'Aucun résultat pour le moment.' : 'Aucune page trouvée.')}
+            {result.total === 0 && (isSearchPending(result) ? 'Aucun résultat pour le moment.' : 'Aucune page trouvée.')}
             {result.total === 1 && '1 page trouvée.'}
             {result.total > 1 && `${result.total} pages trouvées.`}
             {result.total > result.results.length && ` Les ${result.results.length} premières sont affichées.`}
             {result.ocr_status === 'indexing' && ' Analyse des images en cours. Les résultats se mettent à jour.'}
+            {result.semantic_status === 'loading' && ' Ollama prépare le modèle et la question. La recherche reprendra automatiquement.'}
             {result.semantic_status === 'indexing' && ' Préparation de la recherche par sens. Les résultats se mettent à jour.'}
           </p>
           {result.ocr_status === 'error' && <p className="document-error">La lecture des images a été interrompue.</p>}

@@ -2,6 +2,7 @@ import json
 import logging
 import re
 import subprocess
+from collections import OrderedDict
 from contextlib import asynccontextmanager
 from functools import lru_cache
 from hashlib import sha256
@@ -37,6 +38,8 @@ async def lifespan(application: FastAPI):
         application.state.ocr_limit = CapacityLimiter(1)
         application.state.embedding_jobs = {}
         application.state.embedding_limit = CapacityLimiter(1)
+        application.state.query_jobs = {}
+        application.state.query_vectors = OrderedDict()
         yield
         tasks.cancel_scope.cancel()
 
