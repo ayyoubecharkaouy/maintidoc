@@ -27,6 +27,8 @@ UPLOAD_DIRECTORY = BACKEND_DIRECTORY / "uploads"
 OCR_DIRECTORY = BACKEND_DIRECTORY / "ocr-cache"
 MAX_PDF_SIZE = 50_000_000
 SEARCH_RESULT_LIMIT = 20
+REFERENCE_BOUNDARY = r"(?<![\w-])(?<!\w\.)(?:{})(?![\w-]|\.\w)"
+REFERENCE_TOKEN = re.compile(REFERENCE_BOUNDARY.format(r"[A-Za-z0-9]+(?:-[A-Za-z0-9]+){2,}"))
 logger = logging.getLogger(__name__)
 
 
@@ -214,9 +216,19 @@ def uploaded_pages(path: Path, document_id: UUID) -> list[str]:
     return extract_pages(path)
 
 
-def search_pages(pages: list[str], query: str, cache: Path) -> dict:
-    term = " ".join(query.split())
-    pattern = re.compile(re.escape(term), re.IGNORECASE)
+def reference_pattern(query: str) -> re.Pattern[str] | None:
+    references = [
+        re.escape(token) for token in REFERENCE_TOKEN.findall(query)
+        if any(character.isdigit() for character in token) and any(character.isalpha() for character in token)
+    ]
+    if references:
+        return re.compile(REFERENCE_BOUNDARY.format("|".join(references)), re.IGNORECASE)
+    return None
+
+
+def search_pages(
+    pages: list[str], pattern: re.Pattern[str], cache: Path, limit: int = SEARCH_RESULT_LIMIT,
+) -> dict:
     results = []
     total = 0
 
@@ -234,7 +246,7 @@ def search_pages(pages: list[str], query: str, cache: Path) -> dict:
             continue
 
         total += 1
-        if len(results) == SEARCH_RESULT_LIMIT:
+        if len(results) == limit:
             continue
 
         start = max(0, match.start() - 45)
@@ -260,12 +272,18 @@ async def search_document(
     cache = image_cache(path)
     status = start_image_index(application, path, cache)
     if mode == "semantic":
-        try:
-            results = await semantic.search(application.state, cache, pages, query, ocr_pending=status == "indexing")
-        except semantic.OllamaError as error:
-            raise HTTPException(status_code=503, detail=str(error)) from error
+        pattern = reference_pattern(query)
+        if pattern is not None:
+            results = await run_sync(search_pages, pages, pattern, cache, semantic.RESULT_LIMIT)
+            results = {**results, "semantic_status": "ready"}
+        else:
+            try:
+                results = await semantic.search(application.state, cache, pages, query, ocr_pending=status == "indexing")
+            except semantic.OllamaError as error:
+                raise HTTPException(status_code=503, detail=str(error)) from error
     else:
-        results = await run_sync(search_pages, pages, query, cache)
+        pattern = re.compile(re.escape(" ".join(query.split())), re.IGNORECASE)
+        results = await run_sync(search_pages, pages, pattern, cache)
     return {**results, "ocr_status": status}
 
 
