@@ -66,6 +66,7 @@ def search(backend_url: str, question: str, timeout: int) -> dict:
     url = f"{backend_url.rstrip('/')}/document/search?{params}"
     deadline = monotonic() + timeout
     announced = False
+    announced_timeout = False
     while (remaining := deadline - monotonic()) > 0:
         try:
             with urlopen(url, timeout=min(remaining, 30)) as response:
@@ -78,30 +79,34 @@ def search(backend_url: str, question: str, timeout: int) -> dict:
                     detail = None
             message = detail if isinstance(detail, str) else f"Erreur HTTP {error.code}"
             raise ValueError(message) from error
-        except URLError as error:
-            raise ValueError(f"Backend inaccessible à {backend_url}. Démarre MaintiDoc puis réessaie.") from error
+        except (TimeoutError, URLError) as error:
+            if isinstance(error, URLError) and not isinstance(error.reason, TimeoutError):
+                raise ValueError(f"Backend inaccessible à {backend_url}. Démarre MaintiDoc puis réessaie.") from error
+            if not announced_timeout and monotonic() < deadline:
+                print("  Requête lente, nouvel essai automatique…", flush=True)
+                announced_timeout = True
+        else:
+            if not isinstance(result, dict) or not isinstance(result.get("answer", {}), dict):
+                raise ValueError("Le backend a renvoyé un résultat illisible.")
+            semantic_status = result.get("semantic_status")
+            ocr_status = result.get("ocr_status")
+            answer = result.get("answer", {})
+            if semantic_status == "error":
+                raise ValueError(result.get("semantic_error", "Erreur de recherche par sens."))
+            if ocr_status == "error":
+                raise ValueError("La lecture des images du manuel a échoué.")
+            if answer.get("status") == "error":
+                raise ValueError(answer.get("message", "La rédaction a échoué."))
 
-        if not isinstance(result, dict) or not isinstance(result.get("answer", {}), dict):
-            raise ValueError("Le backend a renvoyé un résultat illisible.")
-        semantic_status = result.get("semantic_status")
-        ocr_status = result.get("ocr_status")
-        answer = result.get("answer", {})
-        if semantic_status == "error":
-            raise ValueError(result.get("semantic_error", "Erreur de recherche par sens."))
-        if ocr_status == "error":
-            raise ValueError("La lecture des images du manuel a échoué.")
-        if answer.get("status") == "error":
-            raise ValueError(answer.get("message", "La rédaction a échoué."))
+            pending = ocr_status == "indexing" or semantic_status in {"loading", "indexing"} or answer.get("status") == "generating"
+            if not pending:
+                if not isinstance(result.get("results"), list) or answer.get("status") not in {"ready", "insufficient"}:
+                    raise ValueError("Le backend n’a pas renvoyé de résultat complet.")
+                return result
 
-        pending = ocr_status == "indexing" or semantic_status in {"loading", "indexing"} or answer.get("status") == "generating"
-        if not pending:
-            if not isinstance(result.get("results"), list) or answer.get("status") not in {"ready", "insufficient"}:
-                raise ValueError("Le backend n’a pas renvoyé de résultat complet.")
-            return result
-
-        if not announced:
-            print("  Traitement en cours…", flush=True)
-            announced = True
+            if not announced:
+                print("  Traitement en cours…", flush=True)
+                announced = True
         sleep(max(0, min(3, deadline - monotonic())))
     raise ValueError(f"Délai de {timeout} secondes dépassé pour la question.")
 

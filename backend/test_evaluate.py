@@ -1,0 +1,56 @@
+import io
+import json
+import unittest
+from contextlib import redirect_stdout
+from unittest.mock import patch
+from urllib.error import URLError
+
+from backend import evaluate
+
+
+class EvaluationTests(unittest.TestCase):
+    def setUp(self):
+        self.now = 0
+        self.output = self.enterContext(redirect_stdout(io.StringIO()))
+        self.enterContext(patch.object(evaluate, "monotonic", side_effect=lambda: self.now))
+        self.enterContext(patch.object(evaluate, "sleep", side_effect=self.advance))
+
+    def advance(self, seconds):
+        self.now += seconds
+
+    def test_retries_a_timed_out_poll_after_generation_starts(self):
+        complete = {"results": [{"page": 65}], "answer": {"status": "ready", "text": "10 km.", "pages": [65]}}
+        responses = iter([{"answer": {"status": "generating"}}, TimeoutError(), URLError(TimeoutError()), complete])
+
+        def open_request(_url, timeout):
+            result = next(responses)
+            if isinstance(result, Exception):
+                self.advance(timeout)
+                raise result
+            return io.BytesIO(json.dumps(result).encode())
+
+        with patch.object(evaluate, "urlopen", side_effect=open_request) as request:
+            self.assertEqual(evaluate.search("http://localhost:8000", "Distance maximale ?", 75), complete)
+        self.assertEqual(request.call_count, 4)
+        self.assertEqual(self.output.getvalue().count("Requête lente"), 1)
+
+    def test_stops_when_the_question_deadline_is_reached(self):
+        def open_request(_url, timeout):
+            self.advance(timeout)
+            raise TimeoutError()
+
+        with patch.object(evaluate, "urlopen", side_effect=open_request) as request:
+            with self.assertRaisesRegex(ValueError, "Délai de 35 secondes dépassé"):
+                evaluate.search("http://localhost:8000", "Distance maximale ?", 35)
+        self.assertEqual([call.kwargs["timeout"] for call in request.call_args_list], [30, 2])
+
+    def test_reports_connection_refused_without_retrying(self):
+        refusal = URLError(ConnectionRefusedError())
+        with patch.object(evaluate, "urlopen", side_effect=refusal) as request:
+            with self.assertRaisesRegex(ValueError, "Backend inaccessible"):
+                evaluate.search("http://localhost:8000", "Distance maximale ?", 75)
+        request.assert_called_once()
+
+
+if __name__ == "__main__":
+    unittest.main()
