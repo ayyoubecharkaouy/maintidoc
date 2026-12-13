@@ -4,6 +4,8 @@ Le document de référence est [doc.pdf](doc.pdf), le manuel IBM *Introduction t
 
 Depuis la racine du projet, lance `python3 backend/evaluate.py --top1 --agent` avec MaintiDoc démarré. Dans les critères, chaque groupe séparé par `;` doit être présent. Le signe `/` sépare les formulations acceptées dans un même groupe et les termes à exclure.
 
+Pour charger directement le code du dossier avec Qdrant et Ollama démarrés, lance `QDRANT_URL=http://127.0.0.1:6333 backend/.venv/bin/python backend/evaluate.py --local --top1 --store qdrant --agent`.
+
 | Question | Réponse attendue | Page du PDF | Critères de réponse | Termes à exclure | Stratégie |
 | --- | --- | --- | --- | --- | --- |
 | Quels sont les trois grands avantages d’un SAN selon le manuel ? | Simplifier l’infrastructure, gérer le cycle de vie des données et assurer la continuité des activités. | 38 | infrastructure simplification / simplification de l’infrastructure / simplifier l’infrastructure ; information lifecycle management / cycle de vie des données / cycle de vie de l’information ; business continuity / continuité des activités / continuité du business / continuité de l’activité | — | hybrid |

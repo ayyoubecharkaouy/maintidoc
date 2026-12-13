@@ -51,6 +51,13 @@ class EvaluationTests(unittest.TestCase):
                 evaluate.search("http://localhost:8000", "Distance maximale ?", 75)
         request.assert_called_once()
 
+    def test_agent_check_stops_on_an_old_backend(self):
+        old_response = {"results": [], "strategy": "hybrid", "answer": {"status": "ready"}}
+        with patch.object(evaluate, "search", return_value=old_response) as search:
+            with self.assertRaisesRegex(ValueError, "Utilise --local"):
+                evaluate.evaluate("http://localhost:8000", 30, require_agent=True)
+        search.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

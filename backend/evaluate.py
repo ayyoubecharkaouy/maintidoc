@@ -1,4 +1,5 @@
 import argparse
+import asyncio
 import json
 import re
 import unicodedata
@@ -64,6 +65,25 @@ def answer_issues(case: TestCase, text: str) -> list[str]:
     return [f"manque « {group} »" for group in missing] + [f"contient « {phrase} »" for phrase in unexpected]
 
 
+def is_pending(result: dict) -> bool:
+    if not isinstance(result, dict) or not isinstance(result.get("answer", {}), dict):
+        raise ValueError("Le backend a renvoyé un résultat illisible.")
+    semantic_status = result.get("semantic_status")
+    ocr_status = result.get("ocr_status")
+    answer = result.get("answer", {})
+    if semantic_status == "error":
+        raise ValueError(result.get("semantic_error", "Erreur de recherche par sens."))
+    if ocr_status == "error":
+        raise ValueError("La lecture des images du manuel a échoué.")
+    if answer.get("status") == "error":
+        raise ValueError(answer.get("message", "La rédaction a échoué."))
+
+    pending = ocr_status == "indexing" or semantic_status in {"loading", "indexing"} or answer.get("status") == "generating"
+    if not pending and (not isinstance(result.get("results"), list) or answer.get("status") not in {"ready", "insufficient", "clarification"}):
+        raise ValueError("Le backend n’a pas renvoyé de résultat complet.")
+    return pending
+
+
 def search(backend_url: str, question: str, timeout: int) -> dict:
     params = urlencode({"q": question, "mode": "semantic", "answer": "true"})
     url = f"{backend_url.rstrip('/')}/document/search?{params}"
@@ -89,22 +109,7 @@ def search(backend_url: str, question: str, timeout: int) -> dict:
                 print("  Requête lente, nouvel essai automatique…", flush=True)
                 announced_timeout = True
         else:
-            if not isinstance(result, dict) or not isinstance(result.get("answer", {}), dict):
-                raise ValueError("Le backend a renvoyé un résultat illisible.")
-            semantic_status = result.get("semantic_status")
-            ocr_status = result.get("ocr_status")
-            answer = result.get("answer", {})
-            if semantic_status == "error":
-                raise ValueError(result.get("semantic_error", "Erreur de recherche par sens."))
-            if ocr_status == "error":
-                raise ValueError("La lecture des images du manuel a échoué.")
-            if answer.get("status") == "error":
-                raise ValueError(answer.get("message", "La rédaction a échoué."))
-
-            pending = ocr_status == "indexing" or semantic_status in {"loading", "indexing"} or answer.get("status") == "generating"
-            if not pending:
-                if not isinstance(result.get("results"), list) or answer.get("status") not in {"ready", "insufficient", "clarification"}:
-                    raise ValueError("Le backend n’a pas renvoyé de résultat complet.")
+            if not is_pending(result):
                 return result
 
             if not announced:
@@ -117,6 +122,7 @@ def search(backend_url: str, question: str, timeout: int) -> dict:
 def evaluate(
     backend_url: str, timeout: int, *, require_top1: bool = False,
     expected_store: str | None = None, require_agent: bool = False,
+    responses: dict[str, dict] | None = None,
 ) -> int:
     cases = load_questions(QUESTIONS)
     ranks = []
@@ -129,7 +135,9 @@ def evaluate(
     store_checks = []
     for number, case in enumerate(cases, start=1):
         print(f"\n[{number}/{len(cases)}] {case.question}", flush=True)
-        result = search(backend_url, case.question, timeout)
+        result = search(backend_url, case.question, timeout) if responses is None else responses[case.question]
+        if require_agent and "agent" not in result:
+            raise ValueError("Ce backend ne fournit pas les décisions de l’agent. Utilise --local pour tester le code actuel.")
         pages = [hit["page"] for hit in result["results"][:TOP_K]]
         answer = result["answer"]
         cited = answer.get("pages", [])
@@ -201,6 +209,46 @@ def evaluate(
     return 0 if all_pass else 1
 
 
+async def local_question(client, question: str, timeout: int) -> dict:
+    params = {"q": question, "mode": "semantic", "answer": "true"}
+    try:
+        async with asyncio.timeout(timeout):
+            while True:
+                response = await client.get("/document/search", params=params)
+                result = response.json()
+                if response.is_error:
+                    raise ValueError(result.get("detail", f"Erreur HTTP {response.status_code}"))
+                if not is_pending(result):
+                    return result
+                await asyncio.sleep(3)
+    except TimeoutError as error:
+        raise ValueError(f"Délai de {timeout} secondes dépassé pour la question « {question} ».") from error
+
+
+async def local_responses(timeout: int) -> dict[str, dict]:
+    from httpx import ASGITransport, AsyncClient
+
+    if __package__:
+        from .main import app
+    else:
+        from main import app
+
+    cases = load_questions(QUESTIONS)
+    results = {}
+    failure = None
+    async with app.router.lifespan_context(app), AsyncClient(transport=ASGITransport(app=app), base_url="http://maintidoc.local") as client:
+        for number, case in enumerate(cases, start=1):
+            print(f"Test local {number}/{len(cases)}…", flush=True)
+            try:
+                results[case.question] = await local_question(client, case.question, timeout)
+            except ValueError as error:
+                failure = error
+                break
+    if failure is not None:
+        raise failure
+    return results
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Évalue les questions du manuel SAN sur MaintiDoc.")
     parser.add_argument("--backend-url", default="http://127.0.0.1:8000", help="Adresse du backend MaintiDoc")
@@ -208,13 +256,15 @@ def main() -> int:
     parser.add_argument("--top1", action="store_true", help="Exige la page attendue au premier rang")
     parser.add_argument("--store", choices=("qdrant", "sqlite"), help="Exige cet index pour les recherches vectorielles")
     parser.add_argument("--agent", action="store_true", help="Vérifie que le modèle a choisi les outils attendus")
+    parser.add_argument("--local", action="store_true", help="Teste le code actuel directement, avec ses services Qdrant et Ollama")
     options = parser.parse_args()
     if options.timeout < 1:
         parser.error("--timeout doit être supérieur à zéro.")
 
     try:
+        responses = asyncio.run(local_responses(options.timeout)) if options.local else None
         return evaluate(options.backend_url, options.timeout, require_top1=options.top1,
-                        expected_store=options.store, require_agent=options.agent)
+                        expected_store=options.store, require_agent=options.agent, responses=responses)
     except (OSError, ValueError) as error:
         print(f"\nÉvaluation interrompue — {error}")
         return 2
