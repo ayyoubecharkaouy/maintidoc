@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 import sqlite3
 from contextlib import asynccontextmanager, closing
@@ -14,6 +15,7 @@ from httpx import ASGITransport, AsyncClient
 from pydantic import TypeAdapter
 
 from .main import app
+from .audit import audit_path
 from .auth import COOKIE_NAME, DATABASE_ENV as AUTH_DATABASE_ENV, create_user
 from .maintenance_api import maintenance_client
 from .maintenance_mcp import EquipmentId, get_equipment_history, get_open_tickets
@@ -31,6 +33,9 @@ class MaintenanceTestCase(IsolatedAsyncioTestCase):
             AUTH_DATABASE_ENV: str(Path(directory) / "accounts.sqlite3"),
             "MAINTIDOC_SECURE_COOKIES": "0",
         }))
+
+    def audit_entries(self):
+        return [json.loads(line) for line in audit_path().read_text(encoding="utf-8").splitlines()]
 
     @asynccontextmanager
     async def client(self, role=None):
@@ -79,6 +84,8 @@ class MaintenanceAuthTests(MaintenanceTestCase):
             self.assertEqual(forbidden.status_code, 403)
             forbidden = await client.post(f"/maintenance/ticket-drafts/{uuid4()}/approve", json={"confirmed": True})
             self.assertEqual(forbidden.status_code, 403)
+        denied = [entry for entry in self.audit_entries() if entry["event"] == "role_denied"]
+        self.assertEqual([(entry["actor"], entry["status"]) for entry in denied], [("reader", 403)] * 2)
 
     async def test_session_cookie_csrf_and_logout(self):
         create_user("tech", self.password, "technician")
@@ -99,6 +106,14 @@ class MaintenanceAuthTests(MaintenanceTestCase):
             self.assertEqual((await client.post("/auth/logout", headers=csrf)).status_code, 204)
             revoked = await client.get("/auth/session", headers={"Cookie": f"{COOKIE_NAME}={token}"})
             self.assertEqual(revoked.status_code, 401)
+        self.assertEqual(
+            [(entry["event"], entry["actor"], entry["resource"]) for entry in self.audit_entries()],
+            [("login", "tech", None), ("ticket_draft", "tech", draft.json()["id"]), ("logout", "tech", None)],
+        )
+        journal = audit_path().read_text(encoding="utf-8")
+        for secret in (self.password, token, login.json()["csrf_token"], self.details["title"]):
+            self.assertNotIn(secret, journal)
+        self.assertEqual(audit_path().stat().st_mode & 0o777, 0o600)
 
     async def test_password_is_checked_and_repeated_failures_are_limited(self):
         create_user("tech", self.password, "technician")
@@ -115,6 +130,7 @@ class MaintenanceAuthTests(MaintenanceTestCase):
             })
             self.assertEqual(limited.status_code, 429, limited.text)
             self.assertIn("Retry-After", limited.headers)
+        self.assertEqual([entry["status"] for entry in self.audit_entries()], [401] * 5 + [429])
 
 
 @skipUnless(find_spec("mcp"), "Le test MCP réel exige les dépendances de backend/requirements.txt")
@@ -190,3 +206,5 @@ class MaintenanceMCPTests(MaintenanceTestCase):
         prepared, approved, created = records[0]
         self.assertLessEqual(prepared, approved)
         self.assertLessEqual(approved, created)
+        approvals = [entry for entry in self.audit_entries() if entry["event"] == "ticket_approval"]
+        self.assertEqual([(entry["actor"], entry["resource"]) for entry in approvals], [("technician", ticket["id"])] * 2)

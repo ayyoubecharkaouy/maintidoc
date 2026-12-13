@@ -1,8 +1,10 @@
 import json
+import os
 import re
 from array import array
 from hashlib import sha256
 from itertools import islice
+from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 from uuid import NAMESPACE_URL, uuid5
@@ -15,6 +17,22 @@ BATCH_SIZE = 64
 
 class QdrantError(Exception):
     pass
+
+
+def qdrant_api_key() -> str:
+    filename = os.getenv("QDRANT_API_KEY_FILE")
+    if filename:
+        try:
+            key = Path(filename).expanduser().read_text(encoding="utf-8").strip()
+        except (OSError, UnicodeError) as error:
+            raise QdrantError("Impossible de lire le fichier indiqué par QDRANT_API_KEY_FILE.") from error
+        if not key:
+            raise QdrantError("Le fichier indiqué par QDRANT_API_KEY_FILE est vide.")
+    else:
+        key = os.getenv("QDRANT_API_KEY", "").strip()
+    if key and (not key.isascii() or not key.isprintable()):
+        raise QdrantError("La clé Qdrant doit tenir sur une seule ligne de caractères ASCII imprimables.")
+    return key
 
 
 class QdrantIndex:
@@ -33,11 +51,10 @@ class QdrantIndex:
         self.filter = {"must": [{"key": "revision", "match": {"value": self.revision}}]}
 
     def request(self, method: str, path: str, payload: dict | None = None, *, allow: int = 0):
-        headers = {"Content-Type": "application/json"}
-        if self.api_key:
-            headers["api-key"] = self.api_key
         data = json.dumps(payload, allow_nan=False).encode() if payload is not None else None
-        request = Request(f"{self.url}{path}", data=data, headers=headers, method=method)
+        request = Request(f"{self.url}{path}", data=data, headers={"Content-Type": "application/json"}, method=method)
+        if self.api_key:
+            request.add_unredirected_header("Api-key", self.api_key)
         try:
             with urlopen(request, timeout=30) as response:
                 return json.load(response)["result"]
@@ -45,12 +62,7 @@ class QdrantIndex:
             with error:
                 if error.code == allow:
                     return None
-                try:
-                    status = json.loads(error.read(4096)).get("status")
-                    detail = status.get("error") if isinstance(status, dict) else status
-                except (AttributeError, OSError, ValueError):
-                    detail = None
-            raise QdrantError(f"Qdrant a renvoyé une erreur HTTP {error.code}" + (f" ({detail})" if detail else ".")) from error
+            raise QdrantError(f"Qdrant a renvoyé une erreur HTTP {error.code}.") from error
         except OSError as error:
             raise QdrantError("Qdrant est inaccessible. Vérifie le service et QDRANT_URL.") from error
         except (KeyError, TypeError, ValueError) as error:

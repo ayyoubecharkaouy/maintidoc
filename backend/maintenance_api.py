@@ -3,7 +3,7 @@ import sqlite3
 import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
 from anyio import fail_after
@@ -12,17 +12,20 @@ from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel
 
 if __package__:
-    from .auth import require_session, require_technician
+    from .audit import record
+    from .auth import Session, require_session, require_technician
     from .maintenance_mcp import DEMO_EQUIPMENT, Equipment, EquipmentHistory, EquipmentId, OpenTickets
     from .maintenance_tickets import DATABASE_ENV, Ticket, TicketDetails, TicketDraft, approve_draft, database_path, prepare_draft
 else:
-    from auth import require_session, require_technician
+    from audit import record
+    from auth import Session, require_session, require_technician
     from maintenance_mcp import DEMO_EQUIPMENT, Equipment, EquipmentHistory, EquipmentId, OpenTickets
     from maintenance_tickets import DATABASE_ENV, Ticket, TicketDetails, TicketDraft, approve_draft, database_path, prepare_draft
 
 
 router = APIRouter(prefix="/maintenance")
 logger = logging.getLogger(__name__)
+TechnicianSession = Annotated[Session, Depends(require_technician)]
 
 
 class EquipmentOverview(EquipmentHistory):
@@ -78,18 +81,20 @@ async def equipment_overview(equipment_id: EquipmentId, response: Response) -> E
     raise HTTPException(status_code=404, detail="Équipement de démonstration introuvable.")
 
 
-@router.post("/equipment/{equipment_id}/ticket-drafts", status_code=201, dependencies=[Depends(require_technician)])
-def prepare_ticket(equipment_id: EquipmentId, details: TicketDetails) -> TicketDraft:
+@router.post("/equipment/{equipment_id}/ticket-drafts", status_code=201)
+def prepare_ticket(equipment_id: EquipmentId, details: TicketDetails, session: TechnicianSession) -> TicketDraft:
     if equipment_id not in DEMO_EQUIPMENT:
         raise HTTPException(status_code=404, detail="Équipement de démonstration introuvable.")
     try:
-        return prepare_draft(equipment_id, details)
+        draft = prepare_draft(equipment_id, details)
     except (OSError, sqlite3.Error) as error:
         raise HTTPException(status_code=503, detail="Impossible d’enregistrer le brouillon.") from error
+    record("ticket_draft", 201, session.username, str(draft.id))
+    return draft
 
 
-@router.post("/ticket-drafts/{draft_id}/approve", dependencies=[Depends(require_technician)])
-async def approve_ticket(draft_id: UUID, approval: TicketApproval) -> Ticket:
+@router.post("/ticket-drafts/{draft_id}/approve")
+async def approve_ticket(draft_id: UUID, approval: TicketApproval, session: TechnicianSession) -> Ticket:
     try:
         approved = await run_sync(approve_draft, draft_id)
     except (OSError, sqlite3.Error) as error:
@@ -101,4 +106,6 @@ async def approve_ticket(draft_id: UUID, approval: TicketApproval) -> Ticket:
         result = await client.call_tool("create_ticket", {"draft_id": str(draft_id)})
         if result.is_error:
             raise ValueError("create_ticket")
-        return Ticket.model_validate(result.structured_content)
+        ticket = Ticket.model_validate(result.structured_content)
+    await run_sync(record, "ticket_approval", 200, session.username, ticket.id)
+    return ticket

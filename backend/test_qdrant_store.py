@@ -1,5 +1,6 @@
 import io
 import json
+import os
 import unittest
 from array import array
 from pathlib import Path
@@ -7,9 +8,10 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler
 
 from backend import semantic
-from backend.qdrant_store import QdrantError, QdrantIndex
+from backend.qdrant_store import QdrantError, QdrantIndex, qdrant_api_key
 
 
 class FakeQdrant:
@@ -64,6 +66,7 @@ class FakeQdrant:
 
 class QdrantTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.dict(os.environ, {"QDRANT_API_KEY": "", "QDRANT_API_KEY_FILE": ""}))
         self.directory = TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
         self.cache = Path(self.directory.name)
@@ -115,6 +118,35 @@ class QdrantTests(unittest.TestCase):
             with patch.object(semantic, "stored_vectors", side_effect=AssertionError("Lecture de SQLite inattendue")):
                 self.assertEqual(semantic.rank_pages(self.pages, self.cache, index, self.query, question, False), expected)
         self.assertEqual(self.remote.search(self.query, 5)[0]["source"], "image")
+
+    def test_key_can_be_loaded_from_the_environment_or_a_secret_file(self):
+        key_file = self.cache / "qdrant.key"
+        key_file.write_text("cle-fictive-fichier\n", encoding="utf-8")
+        with patch.dict(os.environ, {"QDRANT_API_KEY": "cle-fictive-env", "QDRANT_API_KEY_FILE": ""}):
+            self.assertEqual(qdrant_api_key(), "cle-fictive-env")
+            with patch.dict(os.environ, {"QDRANT_API_KEY_FILE": str(key_file)}):
+                self.assertEqual(qdrant_api_key(), "cle-fictive-fichier")
+                key_file.unlink()
+                with self.assertRaisesRegex(QdrantError, "QDRANT_API_KEY_FILE"):
+                    qdrant_api_key()
+
+    def test_key_stays_with_the_original_request_and_out_of_error_details(self):
+        key = "cle-fictive-qdrant"
+        remote = QdrantIndex(self.url, semantic.MODEL, len(self.query), self.passages, api_key=key)
+
+        def open_with_error(request, timeout):
+            self.assertEqual(request.get_header("Api-key"), key)
+            redirect = HTTPRedirectHandler().redirect_request(
+                request, None, 302, "Found", {}, "https://example.invalid/",
+            )
+            self.assertFalse(redirect.has_header("Api-key"))
+            error = json.dumps({"status": {"error": key}}).encode()
+            raise HTTPError(request.full_url, 403, "Forbidden", {}, io.BytesIO(error))
+
+        with patch("backend.qdrant_store.urlopen", side_effect=open_with_error):
+            with self.assertRaises(QdrantError) as captured:
+                remote.request("GET", "/collections")
+        self.assertEqual(str(captured.exception), "Qdrant a renvoyé une erreur HTTP 403.")
 
 
 if __name__ == "__main__":

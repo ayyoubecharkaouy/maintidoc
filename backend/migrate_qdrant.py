@@ -5,11 +5,11 @@ from fastapi import HTTPException
 
 if __package__:
     from . import main, semantic
-    from .qdrant_store import QdrantError, QdrantIndex
+    from .qdrant_store import QdrantError, QdrantIndex, qdrant_api_key
 else:
     import main
     import semantic
-    from qdrant_store import QdrantError, QdrantIndex
+    from qdrant_store import QdrantError, QdrantIndex, qdrant_api_key
 
 
 def migrate(pdf: Path, url: str) -> None:
@@ -31,7 +31,7 @@ def migrate(pdf: Path, url: str) -> None:
     if main.pdf_version(pdf) != version:
         raise ValueError("Le PDF a changé pendant la lecture de l’index.")
 
-    remote = QdrantIndex(url, semantic.MODEL, dimensions.pop(), passages, semantic.QDRANT_API_KEY)
+    remote = QdrantIndex(url, semantic.MODEL, dimensions.pop(), passages, qdrant_api_key())
     remote.publish(vectors)
     print(f"Vecteurs existants réutilisés — {len(fingerprints)}")
     for source, collection in remote.collections.items():

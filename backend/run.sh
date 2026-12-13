@@ -14,4 +14,4 @@ if ! npm ls --depth=0 --silent >/dev/null 2>&1; then
     npm ci --no-audit --no-fund
 fi
 
-exec "$python" -m uvicorn main:app --host 127.0.0.1 --port 8000 "$@"
+exec "$python" -m uvicorn main:app --host 127.0.0.1 --port 8000 --no-access-log "$@"

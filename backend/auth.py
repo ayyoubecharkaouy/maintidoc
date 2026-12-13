@@ -8,16 +8,18 @@ import sqlite3
 import time
 from contextlib import closing
 from getpass import getpass
-from pathlib import Path
 from typing import Annotated, Literal
 
 from anyio.to_thread import run_sync
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, SecretStr, ValidationError
 
+if __package__:
+    from .audit import AUTH_DATABASE_ENV as DATABASE_ENV, accounts_path, record
+else:
+    from audit import AUTH_DATABASE_ENV as DATABASE_ENV, accounts_path, record
 
 Role = Literal["reader", "technician"]
-DATABASE_ENV = "MAINTIDOC_AUTH_DB"
 COOKIE_NAME = "maintidoc_session"
 SESSION_SECONDS = 8 * 60 * 60
 ATTEMPT_WINDOW = 60
@@ -41,8 +43,7 @@ class Session(Account):
 
 
 def database() -> sqlite3.Connection:
-    default = Path(__file__).resolve().parent / "auth-data" / "accounts.sqlite3"
-    path = Path(os.environ.get(DATABASE_ENV, default)).expanduser().resolve()
+    path = accounts_path()
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     db = sqlite3.connect(path)
     db.row_factory = sqlite3.Row
@@ -161,6 +162,7 @@ async def require_csrf(request: Request, session: Annotated[Session, Depends(req
 
 async def require_technician(session: Annotated[Session, Depends(require_csrf)]) -> Session:
     if session.role != "technician":
+        await run_sync(record, "role_denied", 403, session.username)
         raise HTTPException(status_code=403, detail="Cette action est réservée aux techniciens.")
     return session
 
@@ -184,9 +186,14 @@ async def login(request: Request, response: Response) -> Session:
         raise HTTPException(status_code=400, detail="La requête de connexion est invalide.") from error
 
     client = request.client.host if request.client else "local"
-    session, token = await run_sync(
-        authenticate, credentials, client, session_token(request), limiter=request.app.state.login_limit,
-    )
+    try:
+        session, token = await run_sync(
+            authenticate, credentials, client, session_token(request), limiter=request.app.state.login_limit,
+        )
+    except HTTPException as error:
+        await run_sync(record, "login", error.status_code)
+        raise
+    await run_sync(record, "login", 200, session.username)
     response.headers["Cache-Control"] = "no-store"
     response.set_cookie(COOKIE_NAME, token, httponly=True, samesite="strict",
                         secure=secure_cookie(request), max_age=SESSION_SECONDS)
@@ -204,9 +211,10 @@ def delete_session(token: str) -> None:
         db.execute("DELETE FROM sessions WHERE token_hash = ?", (token_hash(token),))
 
 
-@router.post("/logout", status_code=204, dependencies=[Depends(require_csrf)])
-async def logout(request: Request) -> Response:
+@router.post("/logout", status_code=204)
+async def logout(request: Request, session: Annotated[Session, Depends(require_csrf)]) -> Response:
     await run_sync(delete_session, request.cookies[COOKIE_NAME])
+    await run_sync(record, "logout", 204, session.username)
     response = Response(status_code=204)
     response.delete_cookie(COOKIE_NAME, httponly=True, samesite="strict", secure=secure_cookie(request))
     return response

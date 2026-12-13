@@ -16,15 +16,14 @@ from anyio.to_thread import run_sync
 
 if __package__:
     from .lexical import lexical_ranking
-    from .qdrant_store import Passage, QdrantError, QdrantIndex
+    from .qdrant_store import Passage, QdrantError, QdrantIndex, qdrant_api_key
 else:
     from lexical import lexical_ranking
-    from qdrant_store import Passage, QdrantError, QdrantIndex
+    from qdrant_store import Passage, QdrantError, QdrantIndex, qdrant_api_key
 
 MODEL = "qwen3-embedding:0.6b"
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
 QDRANT_URL = os.environ.get("QDRANT_URL", "").strip().rstrip("/")
-QDRANT_API_KEY = os.environ.get("QDRANT_API_KEY", "")
 PASSAGE_LENGTH = 2400
 BATCH_SIZE = 4
 RESULT_LIMIT = 5
@@ -163,7 +162,7 @@ def rank_pages(
     total = len(distinct)
     remote = None
     if QDRANT_URL and passages and not ocr_pending:
-        remote = QdrantIndex(QDRANT_URL, MODEL, len(query), passages, QDRANT_API_KEY)
+        remote = QdrantIndex(QDRANT_URL, MODEL, len(query), passages, qdrant_api_key())
 
     if remote is not None and remote.ready():
         dense = remote.search(query, RESULT_LIMIT)

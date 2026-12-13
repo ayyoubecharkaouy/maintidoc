@@ -1,3 +1,4 @@
+import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -7,7 +8,7 @@ from uuid import uuid4
 
 from httpx import ASGITransport, AsyncClient
 
-from . import auth, main
+from . import audit, auth, main
 from .claim_document import claim_document
 
 
@@ -74,6 +75,14 @@ class DocumentAccessTests(IsolatedAsyncioTestCase):
             await self.login(other, "autre")
             await self.check_reads(other, "/document", 200)
             await self.check_reads(other, base, 404)
+
+        log = audit.audit_path().read_text(encoding="utf-8")
+        entries = [json.loads(line) for line in log.splitlines()]
+        uploads = [entry for entry in entries if entry["event"] == "pdf_upload"]
+        self.assertEqual([(entry["actor"], entry["resource"]) for entry in uploads], [("proprietaire", upload.json()["id"])])
+        self.assertEqual([entry["actor"] for entry in entries if entry["event"] == "pdf_access_denied"], ["autre"] * 4)
+        self.assertNotIn("q=stockage", log)
+        self.assertNotIn("contenu de test", log)
 
     async def test_legacy_upload_requires_an_explicit_owner(self):
         auth.create_user("proprietaire", self.password, "reader")

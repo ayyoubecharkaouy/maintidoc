@@ -17,11 +17,12 @@ from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request, 
 from fastapi.responses import FileResponse
 
 if __package__:
-    from . import agent, answers, auth, maintenance_api, semantic, workflow
+    from . import agent, answers, audit, auth, maintenance_api, semantic, workflow
     from .lexical import lexical_ranking
 else:
     import agent
     import answers
+    import audit
     import auth
     import maintenance_api
     import semantic
@@ -265,6 +266,7 @@ def uploaded_pdf(document_id: UUID, session: DocumentSession) -> Path:
             return path
     except (FileNotFoundError, UnicodeError):
         pass
+    audit.record("pdf_access_denied", 404, session.username, str(document_id))
     raise HTTPException(status_code=404, detail="Ce PDF est introuvable.", headers=PRIVATE_CACHE)
 
 
@@ -472,6 +474,7 @@ async def upload_document(request: Request, session: UploadSession) -> dict[str,
         destination = UPLOAD_DIRECTORY / document_id.hex
         staged.rename(destination)
 
+    await run_sync(audit.record, "pdf_upload", 201, session.username, str(document_id))
     path = destination / "document.pdf"
     start_image_index(request.app, path, image_cache(path))
     return {"id": str(document_id), "page_count": len(pages)}

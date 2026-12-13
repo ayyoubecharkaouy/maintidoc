@@ -3,6 +3,7 @@ const backendUrl = process.env.BACKEND_URL ?? 'http://127.0.0.1:8000';
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   devIndicators: false,
+  logging: { incomingRequests: false },
   experimental: { proxyClientMaxBodySize: '51mb' },
   async rewrites() {
     return [
