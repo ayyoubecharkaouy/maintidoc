@@ -1,6 +1,7 @@
 'use client';
 
 import { useState } from 'react';
+import TicketForm from './ticket-form';
 
 const ticketStatus = { open: 'Ouvert', in_progress: 'En cours' };
 const dateFormat = new Intl.DateTimeFormat('fr-FR', { dateStyle: 'medium', timeZone: 'UTC' });
@@ -64,11 +65,23 @@ export default function Maintenance() {
             <h3>Tickets ouverts</h3>
             {result.tickets.length === 0 ? <p>Aucun ticket ouvert.</p> : (
               <ul>
-                {result.tickets.map(({ id, title, status }) => (
-                  <li key={id}>{id} — {title} ({ticketStatus[status]})</li>
+                {result.tickets.map(({ id, title, status, description }) => (
+                  <li key={id}>
+                    {id} — {title} ({ticketStatus[status]})
+                    {description && <div className="ticket-description">{description}</div>}
+                  </li>
                 ))}
               </ul>
             )}
+            <TicketForm key={result.equipment.id} equipmentId={result.equipment.id} onCreated={(ticket) => {
+              const equipmentId = result.equipment.id;
+              setResult((current) => {
+                if (current?.equipment.id !== equipmentId || current.tickets.some(({ id }) => id === ticket.id)) {
+                  return current;
+                }
+                return { ...current, tickets: [ticket, ...current.tickets] };
+              });
+            }} />
           </section>
         )}
       </div>

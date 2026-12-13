@@ -218,3 +218,32 @@ body {
   border-radius: 10px;
   background: white;
 }
+
+.ticket-form {
+  margin-top: 14px;
+}
+
+.page-form.ticket-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 24rem);
+  align-items: start;
+  margin-top: 8px;
+}
+
+.ticket-fields textarea {
+  max-width: 100%;
+  border: 1px solid #879ca7;
+  border-radius: 8px;
+  padding: 10px 8px;
+  font: inherit;
+  resize: vertical;
+}
+
+.ticket-fields button {
+  justify-self: start;
+}
+
+.ticket-description {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

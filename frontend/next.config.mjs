@@ -11,6 +11,14 @@ const nextConfig = {
         destination: new URL('/maintenance/equipment/:id', backendUrl).href,
       },
       {
+        source: '/api/maintenance/equipment/:id/ticket-drafts',
+        destination: new URL('/maintenance/equipment/:id/ticket-drafts', backendUrl).href,
+      },
+      {
+        source: '/api/maintenance/ticket-drafts/:id/approve',
+        destination: new URL('/maintenance/ticket-drafts/:id/approve', backendUrl).href,
+      },
+      {
         source: '/api/document',
         destination: new URL('/document', backendUrl).href,
       },

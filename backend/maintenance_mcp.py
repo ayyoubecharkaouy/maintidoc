@@ -1,7 +1,14 @@
 from datetime import date
-from typing import Annotated, Literal
+from typing import Annotated
+from uuid import UUID
 
+from anyio.to_thread import run_sync
 from pydantic import BaseModel, StringConstraints
+
+if __package__:
+    from .maintenance_tickets import Ticket, create_approved_ticket, created_tickets
+else:
+    from maintenance_tickets import Ticket, create_approved_ticket, created_tickets
 
 
 EquipmentId = Annotated[str, StringConstraints(strip_whitespace=True, to_upper=True, pattern=r"^[A-Za-z0-9-]{1,40}$")]
@@ -15,12 +22,6 @@ class Equipment(BaseModel):
 class Intervention(BaseModel):
     date: date
     description: str
-
-
-class Ticket(BaseModel):
-    id: str
-    title: str
-    status: Literal["open", "in_progress", "closed"]
 
 
 class EquipmentHistory(BaseModel):
@@ -61,10 +62,24 @@ async def get_equipment_history(equipment_id: EquipmentId) -> EquipmentHistory:
 
 async def get_open_tickets(equipment_id: EquipmentId) -> OpenTickets:
     """Liste les tickets ouverts ou en cours pour un équipement de démonstration."""
+    equipment = DEMO_EQUIPMENT.get(equipment_id)
+    if equipment is None:
+        return OpenTickets(equipment=None, tickets=[])
+    new_tickets = await run_sync(created_tickets, equipment_id)
+    demo_tickets = [ticket for ticket in DEMO_TICKETS.get(equipment_id, []) if ticket.status != "closed"]
     return OpenTickets(
-        equipment=DEMO_EQUIPMENT.get(equipment_id),
-        tickets=[ticket for ticket in DEMO_TICKETS.get(equipment_id, []) if ticket.status != "closed"],
+        equipment=equipment, tickets=[*new_tickets, *demo_tickets],
     )
+
+
+async def create_ticket(draft_id: UUID) -> Ticket:
+    """Crée le ticket local associé à un brouillon déjà validé dans MaintiDoc."""
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    ticket = await run_sync(create_approved_ticket, draft_id)
+    if ticket is None:
+        raise ToolError("Ce brouillon doit être validé dans MaintiDoc avant de créer le ticket.")
+    return ticket
 
 
 def main():
@@ -75,6 +90,9 @@ def main():
     read_only = ToolAnnotations(read_only_hint=True, open_world_hint=False)
     server.add_tool(get_equipment_history, annotations=read_only)
     server.add_tool(get_open_tickets, annotations=read_only)
+    server.add_tool(create_ticket, annotations=ToolAnnotations(
+        read_only_hint=False, destructive_hint=False, idempotent_hint=True, open_world_hint=False,
+    ))
     server.run(transport="stdio")
 
 
