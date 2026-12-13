@@ -87,7 +87,7 @@ function DocumentSearch({ documentUrl }) {
           setError('');
         }}>
           <option value="keyword">Par mots-clés</option>
-          <option value="semantic">Par sens</option>
+          <option value="semantic">Par sens et mots-clés</option>
         </select>
         <button type="submit" disabled={searching}>{searching ? 'Recherche…' : 'Rechercher'}</button>
       </form>

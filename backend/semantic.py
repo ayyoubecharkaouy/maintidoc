@@ -12,11 +12,17 @@ from urllib.request import Request, urlopen
 
 from anyio.to_thread import run_sync
 
+if __package__:
+    from .lexical import lexical_ranking
+else:
+    from lexical import lexical_ranking
+
 MODEL = "qwen3-embedding:0.6b"
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
 PASSAGE_LENGTH = 2400
 BATCH_SIZE = 4
 RESULT_LIMIT = 5
+RRF_CONSTANT = 60
 OLLAMA_REQUEST_TIMEOUT = 600
 QUERY_CACHE_SIZE = 32
 
@@ -104,7 +110,7 @@ def save_vectors(path: Path, batch: list[tuple[str, str]]) -> None:
 
 
 def rank_pages(
-    pages: list[str], cache: Path, index: Path, query: array, ocr_pending: bool,
+    pages: list[str], cache: Path, index: Path, query: array, question: str, ocr_pending: bool,
 ) -> tuple[list[dict[str, int | str]], list[tuple[str, str]], dict[str, int]]:
     with database(index) as connection:
         vectors = {
@@ -147,7 +153,24 @@ def rank_pages(
             best[page] = (score, {"page": page, "excerpt": excerpt, "source": source})
 
     ranked = sorted(best.values(), key=lambda item: item[0], reverse=True)
-    return [result for _, result in ranked[:RESULT_LIMIT]], [], progress
+    dense = [result for _, result in ranked[:RESULT_LIMIT]]
+    lexical = lexical_ranking(question, ((page, source, passage) for page, source, passage, _ in candidates))
+    return fuse_results(dense, lexical), [], progress
+
+
+def fuse_results(
+    dense: list[dict[str, int | str]], lexical: list[dict[str, int | str]],
+) -> list[dict[str, int | str]]:
+    scores = {}
+    evidence = {}
+    for ranking in (dense, lexical):
+        for rank, result in enumerate(ranking[:RESULT_LIMIT], start=1):
+            page = result["page"]
+            scores[page] = scores.get(page, 0) + 1 / (RRF_CONSTANT + rank)
+            evidence[page] = result
+
+    pages = sorted(scores, key=scores.__getitem__, reverse=True)
+    return [evidence[page] for page in pages[:RESULT_LIMIT]]
 
 
 async def index_passages(state, index: Path, passages: list[tuple[str, str]]) -> None:
@@ -174,7 +197,7 @@ async def search(state, cache: Path, pages: list[str], query: str, *, ocr_pendin
 
     state.query_vectors.move_to_end(query)
     index = cache / f"{MODEL.replace(':', '-')}.sqlite3"
-    results, missing, progress = await run_sync(rank_pages, pages, cache, index, vector, ocr_pending)
+    results, missing, progress = await run_sync(rank_pages, pages, cache, index, vector, query, ocr_pending)
     response = {"total": len(results), "results": results, "semantic_status": "ready", "semantic_progress": progress}
     if not missing:
         return response
