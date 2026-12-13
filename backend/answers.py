@@ -7,16 +7,14 @@ from pathlib import Path
 from anyio.to_thread import run_sync
 
 if __package__:
-    from .lexical import WORD, canonical_term, lexical_ranking
-    from .semantic import OllamaError, ollama_request
+    from .lexical import WORD, canonical_term
+    from .semantic import OllamaError, ollama_request, section_order, source_contexts
 else:
-    from lexical import WORD, canonical_term, lexical_ranking
-    from semantic import OllamaError, ollama_request
+    from lexical import WORD, canonical_term
+    from semantic import OllamaError, ollama_request, section_order, source_contexts
 
 MODEL = os.environ.get("OLLAMA_ANSWER_MODEL", "qwen2.5:1.5b")
 CACHE_SIZE = 32
-CONTEXT_LENGTH = 1100
-SECTION_HEADING = re.compile(r"^[ \t]*\d+(?:\.\d+)+[ \t]+(\S[^\n]*)", re.MULTILINE)
 LIST_MEMBER = r"[^\W\d_]+(?:[ -][^\W\d_]+){0,3}"
 DESCRIBED_LIST = re.compile(
     rf"\b(?:describes|lists|décrit|énumère)\s+"
@@ -37,34 +35,9 @@ def generate(
     question: str, pages: list[str], cache: Path, hits: list[dict],
     read_image_detail: Callable[[int], dict] | None = None,
 ) -> dict:
-    context = []
-    for hit in hits:
-        page, source, excerpt = hit["page"], hit["source"], hit["excerpt"]
-        raw_text = pages[page - 1] if source == "text" else (cache / f"{page}.txt").read_text(encoding="utf-8")
-        text = " ".join(raw_text.split())
-        offset = text.find(excerpt.strip("…"))
-        start = max(0, offset - 120)
-        passage = text[start:start + CONTEXT_LENGTH] if offset >= 0 else excerpt
-        sections = {}
-        if source == "text":
-            for heading in SECTION_HEADING.finditer(raw_text):
-                title = " ".join(heading[1].split())
-                if title in passage:
-                    paragraph = re.split(r"\n[ \t]*\n", raw_text[heading.end():].lstrip(), maxsplit=1)[0]
-                    sections[title] = " ".join(paragraph.split())
-        context.append({"page": page, "source": source, "text": passage, "sections": sections})
+    context = section_order(question, source_contexts(pages, cache, hits))
 
-    # Among passages covering the question terms, prefer a section whose heading matches the question.
-    matching_pages = {item["page"] for item in lexical_ranking(
-        question, ((item["page"], item["source"], item["text"]) for item in context),
-    )}
-    matching_sections = lexical_ranking(question, (
-        (item["page"], item["source"], heading)
-        for item in context if item["page"] in matching_pages
-        for heading in item["sections"]
-    ))
-    preferred = matching_sections[0]["page"] if matching_sections and context[0]["source"] == "text" else context[0]["page"]
-    context.sort(key=lambda item: item["page"] != preferred)
+    preferred = context[0]["page"]
 
     items = component_list(question, context[0]["sections"])
     if items:

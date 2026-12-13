@@ -1,5 +1,8 @@
 import argparse
 import json
+import re
+import unicodedata
+from dataclasses import dataclass
 from pathlib import Path
 from time import monotonic, sleep
 from urllib.error import HTTPError, URLError
@@ -11,23 +14,51 @@ QUESTIONS = Path(__file__).resolve().parents[1] / "questions-test.md"
 TOP_K = 5
 
 
-def load_questions(path: Path) -> list[tuple[str, str, int | None]]:
+@dataclass(frozen=True)
+class TestCase:
+    question: str
+    expected: str
+    page: int | None
+    required: str = "—"
+    forbidden: str = "—"
+
+
+def load_questions(path: Path) -> list[TestCase]:
     cases = []
     for line in path.read_text(encoding="utf-8").splitlines():
         if not line.strip().startswith("|"):
             continue
         columns = [column.strip() for column in line.strip().strip("|").split("|")]
-        if len(columns) != 3:
+        if len(columns) not in {3, 5}:
             raise ValueError(f"Ligne de test invalide dans {path.name}")
-        question, expected, page = columns
+        question, expected, page, *checks = columns
         if page == "Page du PDF" or set(page) == {"-"}:
             continue
         if not question or not expected or (page != "—" and (not page.isascii() or not page.isdecimal() or int(page) < 1)):
             raise ValueError(f"Ligne de test invalide dans {path.name}")
-        cases.append((question.replace("`", ""), expected.replace("`", ""), None if page == "—" else int(page)))
+        cases.append(TestCase(question.replace("`", ""), expected.replace("`", ""), None if page == "—" else int(page), *checks))
     if not cases:
         raise ValueError(f"Aucune question de test dans {path.name}")
     return cases
+
+
+def normalized_words(text: str) -> str:
+    folded = unicodedata.normalize("NFKD", text.casefold())
+    plain = "".join(character for character in folded if not unicodedata.combining(character))
+    return " " + re.sub(r"[\W_]+", " ", plain).strip() + " "
+
+
+def answer_issues(case: TestCase, text: str) -> list[str]:
+    normalized = normalized_words(text)
+    missing = [
+        group.strip() for group in case.required.split(";") if group.strip() not in {"", "—"}
+        and not any(normalized_words(alternative) in normalized for alternative in group.split("/") if alternative.strip())
+    ]
+    unexpected = [
+        phrase.strip() for phrase in case.forbidden.split("/") if phrase.strip() not in {"", "—"}
+        and normalized_words(phrase) in normalized
+    ]
+    return [f"manque « {group} »" for group in missing] + [f"contient « {phrase} »" for phrase in unexpected]
 
 
 def search(backend_url: str, question: str, timeout: int) -> dict:
@@ -75,30 +106,35 @@ def search(backend_url: str, question: str, timeout: int) -> dict:
     raise ValueError(f"Délai de {timeout} secondes dépassé pour la question.")
 
 
-def evaluate(backend_url: str, timeout: int) -> int:
+def evaluate(backend_url: str, timeout: int, *, require_top1: bool = False) -> int:
     cases = load_questions(QUESTIONS)
     ranks = []
     citations = []
     abstentions = []
-    for number, (question, expected, page) in enumerate(cases, start=1):
-        print(f"\n[{number}/{len(cases)}] {question}", flush=True)
-        result = search(backend_url, question, timeout)
+    content_checks = []
+    for number, case in enumerate(cases, start=1):
+        print(f"\n[{number}/{len(cases)}] {case.question}", flush=True)
+        result = search(backend_url, case.question, timeout)
         pages = [hit["page"] for hit in result["results"][:TOP_K]]
         answer = result["answer"]
         cited = answer.get("pages", [])
+        text = answer.get("text", "")
         print("  Pages trouvées — " + (", ".join(map(str, pages)) or "aucune"))
-        if page is None:
-            passed = result.get("total") == 0 and not pages and answer["status"] == "insufficient"
+        if case.page is None:
+            passed = result.get("total") == 0 and not pages and not cited and not text and answer["status"] == "insufficient"
             abstentions.append(passed)
             print(f"  Abstention attendue — {'OK' if passed else 'échec'}")
         else:
-            rank = pages.index(page) + 1 if page in pages else None
+            rank = pages.index(case.page) + 1 if case.page in pages else None
             ranks.append(rank)
-            citations.append(page in cited)
-            print(f"  Page attendue {page} — " + (f"rang {rank}" if rank else f"absente du top {TOP_K}"))
+            citations.append(case.page in cited)
+            print(f"  Page attendue {case.page} — " + (f"rang {rank}" if rank else f"absente du top {TOP_K}"))
             print("  Pages citées — " + (", ".join(map(str, cited)) or "aucune"))
-        print(f"  Réponse attendue — {expected}")
-        print("  Réponse obtenue — " + (answer.get("text") or "aucune réponse"))
+            issues = answer_issues(case, text) if text and answer["status"] == "ready" else ["aucune réponse"]
+            content_checks.append(not issues)
+            print("  Critères de réponse — " + (", ".join(issues) or "OK"))
+        print(f"  Réponse attendue — {case.expected}")
+        print("  Réponse obtenue — " + (text or "aucune réponse"))
 
     print()
     if ranks:
@@ -106,22 +142,26 @@ def evaluate(backend_url: str, timeout: int) -> int:
         mrr = sum(1 / rank for rank in ranks if rank is not None) / len(ranks)
         print(f"Recall@{TOP_K} — {recall}/{len(ranks)}")
         print(f"MRR@{TOP_K} — {mrr:.3f}")
+        print(f"Pages attendues au premier rang — {ranks.count(1)}/{len(ranks)}")
         print(f"Pages attendues citées — {sum(citations)}/{len(citations)}")
+        print(f"Critères de réponse vérifiés — {sum(content_checks)}/{len(content_checks)}")
     if abstentions:
         print(f"Abstentions attendues — {sum(abstentions)}/{len(abstentions)}")
-    return 0 if all(ranks) and all(citations) and all(abstentions) else 1
+    ranking_passes = all(rank == 1 for rank in ranks) if require_top1 else all(ranks)
+    return 0 if ranking_passes and all(citations) and all(content_checks) and all(abstentions) else 1
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Évalue les questions du manuel SAN sur MaintiDoc.")
     parser.add_argument("--backend-url", default="http://127.0.0.1:8000", help="Adresse du backend MaintiDoc")
     parser.add_argument("--timeout", type=int, default=900, help="Délai maximal par question, en secondes")
+    parser.add_argument("--top1", action="store_true", help="Exige la page attendue au premier rang")
     options = parser.parse_args()
     if options.timeout < 1:
         parser.error("--timeout doit être supérieur à zéro.")
 
     try:
-        return evaluate(options.backend_url, options.timeout)
+        return evaluate(options.backend_url, options.timeout, require_top1=options.top1)
     except (OSError, ValueError) as error:
         print(f"\nÉvaluation interrompue — {error}")
         return 2

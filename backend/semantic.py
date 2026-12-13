@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import sqlite3
 import textwrap
 from array import array
@@ -23,6 +24,8 @@ PASSAGE_LENGTH = 2400
 BATCH_SIZE = 4
 RESULT_LIMIT = 5
 RRF_CONSTANT = 60
+CONTEXT_LENGTH = 1100
+SECTION_HEADING = re.compile(r"^[ \t]*\d+(?:\.\d+)+[ \t]+(\S[^\n]*)", re.MULTILINE)
 OLLAMA_REQUEST_TIMEOUT = 600
 QUERY_CACHE_SIZE = 32
 
@@ -158,7 +161,12 @@ def rank_pages(
     ranked = sorted(best.values(), key=lambda item: item[0], reverse=True)
     dense = [result for _, result in ranked[:RESULT_LIMIT]]
     lexical = lexical_ranking(question, ((page, source, passage) for page, source, passage, _ in candidates))
-    return fuse_results(dense, lexical), [], progress
+    hits = fuse_results(dense, lexical)
+    if len(hits) > 1 and hits[0]["source"] == "text":
+        context = section_order(question, source_contexts(pages, cache, hits))
+        first = context[0]["page"]
+        hits.sort(key=lambda hit: hit["page"] != first)
+    return hits, [], progress
 
 
 def fuse_results(
@@ -174,6 +182,45 @@ def fuse_results(
 
     pages = sorted(scores, key=scores.__getitem__, reverse=True)
     return [evidence[page] for page in pages[:RESULT_LIMIT]]
+
+
+def source_contexts(pages: list[str], cache: Path, hits: list[dict]) -> list[dict]:
+    contexts = []
+    for hit in hits:
+        page, source, excerpt = hit["page"], hit["source"], hit["excerpt"]
+        raw_text = pages[page - 1] if source == "text" else (cache / f"{page}.txt").read_text(encoding="utf-8")
+        text = " ".join(raw_text.split())
+        offset = text.find(excerpt.strip("…"))
+        start = max(0, offset - 120)
+        passage = text[start:start + CONTEXT_LENGTH] if offset >= 0 else excerpt
+        sections = {}
+        if source == "text":
+            for heading in SECTION_HEADING.finditer(raw_text):
+                title = " ".join(heading[1].split())
+                if title in passage:
+                    paragraph = re.split(r"\n[ \t]*\n", raw_text[heading.end():].lstrip(), maxsplit=1)[0]
+                    sections[title] = " ".join(paragraph.split())
+        contexts.append({"page": page, "source": source, "text": passage, "sections": sections})
+    return contexts
+
+
+def section_order(question: str, contexts: list[dict]) -> list[dict]:
+    if len(contexts) < 2 or contexts[0]["source"] == "image":
+        return contexts
+
+    # Promote a section heading only when its passage covers the question terms.
+    matching_pages = {item["page"] for item in lexical_ranking(
+        question, ((item["page"], item["source"], item["text"]) for item in contexts),
+    )}
+    matching_sections = lexical_ranking(question, (
+        (item["page"], item["source"], heading)
+        for item in contexts if item["page"] in matching_pages
+        for heading in item["sections"]
+    ))
+    if not matching_sections:
+        return contexts
+    preferred = matching_sections[0]["page"]
+    return sorted(contexts, key=lambda item: item["page"] != preferred)
 
 
 async def index_passages(state, index: Path, passages: list[tuple[str, str]]) -> None:
