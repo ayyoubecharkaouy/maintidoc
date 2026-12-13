@@ -7,6 +7,10 @@ const nextConfig = {
   async rewrites() {
     return [
       {
+        source: '/api/auth/:action(login|session|logout)',
+        destination: new URL('/auth/:action', backendUrl).href,
+      },
+      {
         source: '/api/maintenance/equipment/:id',
         destination: new URL('/maintenance/equipment/:id', backendUrl).href,
       },

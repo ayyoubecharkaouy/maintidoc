@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 
-export default function TicketForm({ equipmentId, onCreated }) {
+export default function TicketForm({ equipmentId, csrfToken, onExpired, onCreated }) {
   const [details, setDetails] = useState({ title: '', description: '' });
   const [draft, setDraft] = useState(null);
   const [created, setCreated] = useState(null);
@@ -16,10 +16,14 @@ export default function TicketForm({ equipmentId, onCreated }) {
     try {
       const response = await fetch(url, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
         body: JSON.stringify(body),
       });
       const data = await response.json().catch(() => null);
+      if (response.status === 401) {
+        onExpired();
+        return;
+      }
       if (!response.ok || !data?.id) {
         setError(typeof data?.detail === 'string' ? data.detail : errorMessage);
         return;

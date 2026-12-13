@@ -8,13 +8,15 @@ from uuid import UUID
 
 from anyio import fail_after
 from anyio.to_thread import run_sync
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel
 
 if __package__:
+    from .auth import require_session, require_technician
     from .maintenance_mcp import DEMO_EQUIPMENT, Equipment, EquipmentHistory, EquipmentId, OpenTickets
     from .maintenance_tickets import DATABASE_ENV, Ticket, TicketDetails, TicketDraft, approve_draft, database_path, prepare_draft
 else:
+    from auth import require_session, require_technician
     from maintenance_mcp import DEMO_EQUIPMENT, Equipment, EquipmentHistory, EquipmentId, OpenTickets
     from maintenance_tickets import DATABASE_ENV, Ticket, TicketDetails, TicketDraft, approve_draft, database_path, prepare_draft
 
@@ -54,8 +56,9 @@ async def maintenance_client():
         raise HTTPException(status_code=502, detail="Le service de maintenance MCP est indisponible.") from error
 
 
-@router.get("/equipment/{equipment_id}", response_model=EquipmentOverview)
-async def equipment_overview(equipment_id: EquipmentId) -> EquipmentOverview:
+@router.get("/equipment/{equipment_id}", dependencies=[Depends(require_session)])
+async def equipment_overview(equipment_id: EquipmentId, response: Response) -> EquipmentOverview:
+    response.headers["Cache-Control"] = "no-store"
     arguments = {"equipment_id": equipment_id}
     async with maintenance_client() as client:
         result = await client.call_tool("get_equipment_history", arguments)
@@ -75,7 +78,7 @@ async def equipment_overview(equipment_id: EquipmentId) -> EquipmentOverview:
     raise HTTPException(status_code=404, detail="Équipement de démonstration introuvable.")
 
 
-@router.post("/equipment/{equipment_id}/ticket-drafts", status_code=201)
+@router.post("/equipment/{equipment_id}/ticket-drafts", status_code=201, dependencies=[Depends(require_technician)])
 def prepare_ticket(equipment_id: EquipmentId, details: TicketDetails) -> TicketDraft:
     if equipment_id not in DEMO_EQUIPMENT:
         raise HTTPException(status_code=404, detail="Équipement de démonstration introuvable.")
@@ -85,7 +88,7 @@ def prepare_ticket(equipment_id: EquipmentId, details: TicketDetails) -> TicketD
         raise HTTPException(status_code=503, detail="Impossible d’enregistrer le brouillon.") from error
 
 
-@router.post("/ticket-drafts/{draft_id}/approve")
+@router.post("/ticket-drafts/{draft_id}/approve", dependencies=[Depends(require_technician)])
 async def approve_ticket(draft_id: UUID, approval: TicketApproval) -> Ticket:
     try:
         approved = await run_sync(approve_draft, draft_id)

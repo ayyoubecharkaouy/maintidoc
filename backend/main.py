@@ -17,11 +17,12 @@ from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 
 if __package__:
-    from . import agent, answers, maintenance_api, semantic, workflow
+    from . import agent, answers, auth, maintenance_api, semantic, workflow
     from .lexical import lexical_ranking
 else:
     import agent
     import answers
+    import auth
     import maintenance_api
     import semantic
     import workflow
@@ -44,6 +45,7 @@ async def lifespan(application: FastAPI):
         application.state.tasks = tasks
         application.state.ocr_jobs = {}
         application.state.ocr_limit = CapacityLimiter(1)
+        application.state.login_limit = CapacityLimiter(2)
         application.state.embedding_jobs = {}
         application.state.embedding_limit = CapacityLimiter(1)
         application.state.query_jobs = {}
@@ -57,6 +59,7 @@ async def lifespan(application: FastAPI):
 
 
 app = FastAPI(title="MaintiDoc", lifespan=lifespan)
+app.include_router(auth.router)
 app.include_router(maintenance_api.router)
 
 

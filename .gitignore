@@ -16,3 +16,4 @@ __pycache__/
 /backend/uploads/
 /backend/ocr-cache/
 /backend/maintenance-data/
+/backend/auth-data/
