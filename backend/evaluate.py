@@ -106,12 +106,13 @@ def search(backend_url: str, question: str, timeout: int) -> dict:
     raise ValueError(f"Délai de {timeout} secondes dépassé pour la question.")
 
 
-def evaluate(backend_url: str, timeout: int, *, require_top1: bool = False) -> int:
+def evaluate(backend_url: str, timeout: int, *, require_top1: bool = False, expected_store: str | None = None) -> int:
     cases = load_questions(QUESTIONS)
     ranks = []
     citations = []
     abstentions = []
     content_checks = []
+    store_checks = []
     for number, case in enumerate(cases, start=1):
         print(f"\n[{number}/{len(cases)}] {case.question}", flush=True)
         result = search(backend_url, case.question, timeout)
@@ -119,7 +120,14 @@ def evaluate(backend_url: str, timeout: int, *, require_top1: bool = False) -> i
         answer = result["answer"]
         cited = answer.get("pages", [])
         text = answer.get("text", "")
+        store = result.get("vector_store")
         print("  Pages trouvées — " + (", ".join(map(str, pages)) or "aucune"))
+        if store is not None:
+            print(f"  Index vectoriel — {store}")
+        if expected_store and (store is not None or "vector_store" not in result):
+            store_checks.append(store == expected_store)
+            if store != expected_store:
+                print(f"  Index attendu {expected_store} — index obtenu {store or 'inconnu'}")
         if case.page is None:
             passed = result.get("total") == 0 and not pages and not cited and not text and answer["status"] == "insufficient"
             abstentions.append(passed)
@@ -147,8 +155,11 @@ def evaluate(backend_url: str, timeout: int, *, require_top1: bool = False) -> i
         print(f"Critères de réponse vérifiés — {sum(content_checks)}/{len(content_checks)}")
     if abstentions:
         print(f"Abstentions attendues — {sum(abstentions)}/{len(abstentions)}")
+    if expected_store:
+        print(f"Recherches vectorielles avec {expected_store} — {sum(store_checks)}/{len(store_checks)}")
     ranking_passes = all(rank == 1 for rank in ranks) if require_top1 else all(ranks)
-    return 0 if ranking_passes and all(citations) and all(content_checks) and all(abstentions) else 1
+    stores_pass = not expected_store or (bool(store_checks) and all(store_checks))
+    return 0 if ranking_passes and all(citations) and all(content_checks) and all(abstentions) and stores_pass else 1
 
 
 def main() -> int:
@@ -156,12 +167,13 @@ def main() -> int:
     parser.add_argument("--backend-url", default="http://127.0.0.1:8000", help="Adresse du backend MaintiDoc")
     parser.add_argument("--timeout", type=int, default=900, help="Délai maximal par question, en secondes")
     parser.add_argument("--top1", action="store_true", help="Exige la page attendue au premier rang")
+    parser.add_argument("--store", choices=("qdrant", "sqlite"), help="Exige cet index pour les recherches vectorielles")
     options = parser.parse_args()
     if options.timeout < 1:
         parser.error("--timeout doit être supérieur à zéro.")
 
     try:
-        return evaluate(options.backend_url, options.timeout, require_top1=options.top1)
+        return evaluate(options.backend_url, options.timeout, require_top1=options.top1, expected_store=options.store)
     except (OSError, ValueError) as error:
         print(f"\nÉvaluation interrompue — {error}")
         return 2

@@ -4,6 +4,7 @@ import re
 import sqlite3
 import textwrap
 from array import array
+from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from hashlib import sha256
 from math import isfinite
@@ -15,11 +16,15 @@ from anyio.to_thread import run_sync
 
 if __package__:
     from .lexical import lexical_ranking
+    from .qdrant_store import Passage, QdrantError, QdrantIndex
 else:
     from lexical import lexical_ranking
+    from qdrant_store import Passage, QdrantError, QdrantIndex
 
 MODEL = "qwen3-embedding:0.6b"
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
+QDRANT_URL = os.environ.get("QDRANT_URL", "").strip().rstrip("/")
+QDRANT_API_KEY = os.environ.get("QDRANT_API_KEY", "")
 PASSAGE_LENGTH = 2400
 BATCH_SIZE = 4
 RESULT_LIMIT = 5
@@ -115,18 +120,15 @@ def save_vectors(path: Path, batch: list[tuple[str, str]]) -> None:
         connection.executemany("INSERT OR REPLACE INTO embeddings VALUES (?, ?)", rows)
 
 
-def rank_pages(
-    pages: list[str], cache: Path, index: Path, query: array, question: str, ocr_pending: bool,
-) -> tuple[list[dict[str, int | str]], list[tuple[str, str]], dict[str, int]]:
+def stored_vectors(index: Path) -> dict[str, array]:
     with database(index) as connection:
-        vectors = {
+        return {
             fingerprint: array("f", raw)
             for fingerprint, raw in connection.execute("SELECT fingerprint, vector FROM embeddings")
         }
 
-    missing = {}
-    indexed = set()
-    candidates = []
+
+def document_passages(pages: list[str], cache: Path) -> Iterator[Passage]:
     for page, native_text in enumerate(pages, start=1):
         ocr = cache / f"{page}.txt"
         sources = [("text", native_text)]
@@ -135,23 +137,14 @@ def rank_pages(
 
         for source, text in sources:
             for passage in textwrap.wrap(" ".join(text.split()), width=PASSAGE_LENGTH, break_on_hyphens=False):
-                fingerprint = sha256(passage.encode()).hexdigest()
-                vector = vectors.get(fingerprint)
-                if vector is None or len(vector) != len(query):
-                    missing.setdefault(fingerprint, passage)
-                    continue
+                yield page, source, passage, sha256(passage.encode()).hexdigest()
 
-                indexed.add(fingerprint)
-                candidates.append((page, source, passage, vector))
 
-    progress = {"indexed": len(indexed), "total": len(indexed) + len(missing)}
-    if missing or ocr_pending:
-        return [], list(missing.items()), progress
-
+def dense_ranking(query: array, passages: list[Passage], vectors: dict[str, array]) -> list[dict[str, int | str]]:
     best = {}
-    for page, source, passage, vector in candidates:
+    for page, source, passage, fingerprint in passages:
         # Ollama returns vectors normalized to unit length.
-        score = sum(left * right for left, right in zip(query, vector, strict=True))
+        score = sum(left * right for left, right in zip(query, vectors[fingerprint], strict=True))
         if page not in best or score > best[page][0]:
             excerpt = passage[:230].rstrip()
             if len(passage) > 230:
@@ -159,14 +152,40 @@ def rank_pages(
             best[page] = (score, {"page": page, "excerpt": excerpt, "source": source})
 
     ranked = sorted(best.values(), key=lambda item: item[0], reverse=True)
-    dense = [result for _, result in ranked[:RESULT_LIMIT]]
-    lexical = lexical_ranking(question, ((page, source, passage) for page, source, passage, _ in candidates))
+    return [result for _, result in ranked[:RESULT_LIMIT]]
+
+
+def rank_pages(
+    pages: list[str], cache: Path, index: Path, query: array, question: str, ocr_pending: bool,
+) -> tuple[list[dict[str, int | str]], list[tuple[str, str]], dict[str, int]]:
+    passages = list(document_passages(pages, cache))
+    distinct = {fingerprint: passage for _, _, passage, fingerprint in passages}
+    total = len(distinct)
+    remote = None
+    if QDRANT_URL and passages and not ocr_pending:
+        remote = QdrantIndex(QDRANT_URL, MODEL, len(query), passages, QDRANT_API_KEY)
+
+    if remote is not None and remote.ready():
+        dense = remote.search(query, RESULT_LIMIT)
+    else:
+        vectors = stored_vectors(index)
+        missing = [(fingerprint, text) for fingerprint, text in distinct.items()
+                   if fingerprint not in vectors or len(vectors[fingerprint]) != len(query)]
+        if missing or ocr_pending:
+            return [], missing, {"indexed": total - len(missing), "total": total}
+        if remote is not None:
+            remote.publish(vectors)
+            dense = remote.search(query, RESULT_LIMIT)
+        else:
+            dense = dense_ranking(query, passages, vectors)
+
+    lexical = lexical_ranking(question, ((page, source, passage) for page, source, passage, _ in passages))
     hits = fuse_results(dense, lexical)
     if len(hits) > 1 and hits[0]["source"] == "text":
         context = section_order(question, source_contexts(pages, cache, hits))
         first = context[0]["page"]
         hits.sort(key=lambda hit: hit["page"] != first)
-    return hits, [], progress
+    return hits, [], {"indexed": total, "total": total}
 
 
 def fuse_results(
@@ -247,8 +266,14 @@ async def search(state, cache: Path, pages: list[str], query: str, *, ocr_pendin
 
     state.query_vectors.move_to_end(query)
     index = cache / f"{MODEL.replace(':', '-')}.sqlite3"
-    results, missing, progress = await run_sync(rank_pages, pages, cache, index, vector, query, ocr_pending)
-    response = {"total": len(results), "results": results, "semantic_status": "ready", "semantic_progress": progress}
+    try:
+        results, missing, progress = await run_sync(rank_pages, pages, cache, index, vector, query, ocr_pending)
+    except QdrantError as error:
+        return {"total": 0, "results": [], "semantic_status": "error", "semantic_error": str(error)}
+    response = {
+        "total": len(results), "results": results, "semantic_status": "ready", "semantic_progress": progress,
+        "vector_store": "qdrant" if QDRANT_URL else "sqlite",
+    }
     if not missing:
         return response
 

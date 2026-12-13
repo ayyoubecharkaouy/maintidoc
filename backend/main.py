@@ -305,7 +305,7 @@ async def search_document(
         pattern = reference_pattern(query)
         if pattern is not None:
             results = await run_sync(search_pages, pages, pattern, cache, semantic.RESULT_LIMIT)
-            results = {**results, "semantic_status": "ready"}
+            results = {**results, "semantic_status": "ready", "vector_store": None}
         else:
             try:
                 results = await semantic.search(application.state, cache, pages, query, ocr_pending=status == "indexing")
