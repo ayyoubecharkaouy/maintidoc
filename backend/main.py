@@ -17,8 +17,9 @@ from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 
 if __package__:
-    from . import semantic
+    from . import answers, semantic
 else:
+    import answers
     import semantic
 
 BACKEND_DIRECTORY = Path(__file__).resolve().parent
@@ -42,6 +43,8 @@ async def lifespan(application: FastAPI):
         application.state.embedding_limit = CapacityLimiter(1)
         application.state.query_jobs = {}
         application.state.query_vectors = OrderedDict()
+        application.state.answer_jobs = set()
+        application.state.answers = OrderedDict()
         yield
         tasks.cancel_scope.cancel()
 
@@ -263,6 +266,7 @@ def search_pages(
 
 async def search_document(
     application: FastAPI, path: Path, pages: list[str], query: str, mode: Literal["keyword", "semantic"],
+    *, answer: bool = False,
 ) -> dict:
     query = query.strip()
     if not query:
@@ -281,6 +285,8 @@ async def search_document(
                 results = await semantic.search(application.state, cache, pages, query, ocr_pending=status == "indexing")
             except semantic.OllamaError as error:
                 raise HTTPException(status_code=503, detail=str(error)) from error
+        if answer and results["semantic_status"] == "ready" and status != "indexing":
+            results["answer"] = answers.answer_for(application.state, query, pages, cache, results["results"])
     else:
         pattern = re.compile(re.escape(" ".join(query.split())), re.IGNORECASE)
         results = await run_sync(search_pages, pages, pattern, cache)
@@ -313,10 +319,11 @@ def get_manual_page(page_number: int) -> dict[str, int | str]:
 @app.get("/document/search")
 async def search_manual(
     request: Request, q: str = Query(min_length=1, max_length=160), mode: Literal["keyword", "semantic"] = "keyword",
+    answer: bool = False,
 ) -> dict:
     path = manual_pdf()
     pages = await run_sync(manual_pages, pdf_version(path))
-    return await search_document(request.app, path, pages, q, mode)
+    return await search_document(request.app, path, pages, q, mode, answer=answer)
 
 
 @app.post("/documents", status_code=201)
@@ -376,8 +383,8 @@ def get_uploaded_page(document_id: UUID, page_number: int) -> dict[str, int | st
 @app.get("/documents/{document_id}/search")
 async def search_uploaded_document(
     request: Request, document_id: UUID, q: str = Query(min_length=1, max_length=160),
-    mode: Literal["keyword", "semantic"] = "keyword",
+    mode: Literal["keyword", "semantic"] = "keyword", answer: bool = False,
 ) -> dict:
     path = uploaded_pdf(document_id)
     pages = await run_sync(uploaded_pages, path, document_id)
-    return await search_document(request.app, path, pages, q, mode)
+    return await search_document(request.app, path, pages, q, mode, answer=answer)

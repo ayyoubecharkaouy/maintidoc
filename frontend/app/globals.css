@@ -132,6 +132,27 @@ body {
   margin: 0;
 }
 
+.document-answer {
+  margin-bottom: 12px;
+  padding: 12px;
+  border: 1px solid #c6d5de;
+  border-radius: 8px;
+  background: #f3f8f9;
+  overflow-wrap: anywhere;
+}
+
+.document-answer h2 {
+  margin: 0 0 6px;
+  font-size: 1rem;
+}
+
+.answer-sources {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  margin-top: 8px;
+}
+
 .search-results ul {
   margin: 8px 0 0;
   padding: 0;

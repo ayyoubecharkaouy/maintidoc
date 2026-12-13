@@ -31,10 +31,10 @@ class OllamaError(Exception):
     pass
 
 
-def ollama_error_message(error: HTTPError) -> str:
+def ollama_error_message(error: HTTPError, model: str = MODEL) -> str:
     with error:
         if error.code == 404:
-            return f"Le modèle est introuvable. Lance ollama pull {MODEL}."
+            return f"Le modèle est introuvable. Lance ollama pull {model}."
         try:
             payload = json.loads(error.read(8192)) if error.fp is not None else {}
         except (OSError, ValueError):
@@ -48,18 +48,18 @@ def ollama_error_message(error: HTTPError) -> str:
     return f"Ollama a renvoyé une erreur HTTP {error.code}. Consulte le journal d’Ollama."
 
 
-def embed(texts: list[str]) -> list[array]:
+def ollama_request(endpoint: str, payload: dict):
     request = Request(
-        f"{OLLAMA_URL}/api/embed",
-        data=json.dumps({"model": MODEL, "input": texts}).encode(),
+        f"{OLLAMA_URL}{endpoint}",
+        data=json.dumps(payload).encode(),
         headers={"Content-Type": "application/json"},
         method="POST",
     )
     try:
         with urlopen(request, timeout=OLLAMA_REQUEST_TIMEOUT) as response:
-            payload = json.load(response)
+            return json.load(response)
     except HTTPError as error:
-        raise OllamaError(ollama_error_message(error)) from error
+        raise OllamaError(ollama_error_message(error, payload["model"])) from error
     except TimeoutError as error:
         raise OllamaError("Ollama a dépassé le délai de chargement ou d’analyse du modèle.") from error
     except OSError as error:
@@ -67,6 +67,9 @@ def embed(texts: list[str]) -> list[array]:
     except ValueError as error:
         raise OllamaError("La réponse d’Ollama est illisible.") from error
 
+
+def embed(texts: list[str]) -> list[array]:
+    payload = ollama_request("/api/embed", {"model": MODEL, "input": texts})
     try:
         vectors = [array("f", values) for values in payload["embeddings"]]
         if len(vectors) != len(texts) or any(not vector or not all(map(isfinite, vector)) for vector in vectors):

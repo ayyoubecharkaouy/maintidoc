@@ -36,7 +36,7 @@ function DocumentSearch({ documentUrl }) {
           return;
         }
         setResult(data);
-        if (isSearchPending(data)) timer = setTimeout(loadResults, 3000);
+        if (isSearchPending(data) || data.answer?.status === 'generating') timer = setTimeout(loadResults, 3000);
       } catch {
         if (!controller.signal.aborted) {
           setResult(null);
@@ -67,11 +67,12 @@ function DocumentSearch({ documentUrl }) {
     }
 
     setSearching(true);
-    setSubmission(mode === 'semantic' ? { q, mode } : { q });
+    setSubmission(mode === 'semantic' ? { q, mode, answer: 'true' } : { q });
   }
 
   const pending = result && isSearchPending(result);
   const showResults = result && (!result.semantic_status || (!pending && result.semantic_status !== 'error'));
+  const answer = result?.answer;
 
   return (
     <section className="page-text" aria-label="Recherche dans le PDF">
@@ -94,11 +95,26 @@ function DocumentSearch({ documentUrl }) {
       {error && <p className="document-error" role="alert">{error}</p>}
       {result && (
         <div className="search-results">
+          {answer?.status === 'ready' && (
+            <section className="document-answer" aria-labelledby="answer-heading">
+              <h2 id="answer-heading">Réponse</h2>
+              <p>{answer.text}</p>
+              <div className="answer-sources" aria-label="Pages citées">
+                {answer.pages.map((page) => (
+                  <a key={page} href={`${documentUrl}#page=${page}`} target="_blank" rel="noreferrer">Page {page}</a>
+                ))}
+              </div>
+            </section>
+          )}
+          {answer?.status === 'error' && <p className="document-error" role="alert">{answer.message}</p>}
           <p role="status">
-            {showResults && result.total === 0 && (pending ? 'Aucun résultat pour le moment.' : 'Aucune page trouvée.')}
+            {showResults && result.total === 0 && (pending ? 'Aucun résultat pour le moment.' :
+              answer?.status === 'insufficient' ? 'Aucune réponse trouvée dans ce PDF.' : 'Aucune page trouvée.')}
             {showResults && result.total === 1 && '1 page trouvée.'}
             {showResults && result.total > 1 && `${result.total} pages trouvées.`}
             {showResults && result.total > result.results.length && ` Les ${result.results.length} premières sont affichées.`}
+            {answer?.status === 'generating' && ' Rédaction de la réponse en cours.'}
+            {answer?.status === 'insufficient' && result.total > 0 && ' Les passages trouvés ne suffisent pas pour répondre.'}
             {result.ocr_status === 'indexing' && pending && ' Analyse des images en cours.'}
             {result.semantic_status === 'loading' && ' Ollama prépare le modèle et la question. La recherche reprendra automatiquement.'}
             {result.semantic_status === 'indexing' && ' Préparation de la recherche par sens.'}
