@@ -22,6 +22,27 @@ class AgentTests(unittest.TestCase):
             result = agent.choose_tool("Quel est son code d’erreur ?", None)
         self.assertEqual(result, {"strategy": "clarification", "source": "model"})
 
+    def test_reconsiders_clarification_on_questions_with_a_document_subject(self):
+        questions = (
+            "Quels éléments composent un SAN ?",
+            "Quels systèmes sont reliés au stockage central dans le schéma ?",
+        )
+        for question in questions:
+            with self.subTest(question=question), patch.object(agent, "ollama_request", side_effect=[
+                tool_call("ask_for_details"), {"message": {"content": '{"outil":"search_pdf"}'}},
+            ]) as chat:
+                self.assertEqual(agent.choose_tool(question, None), {"strategy": "hybrid", "source": "model"})
+                self.assertEqual(chat.call_count, 2)
+                choices = chat.call_args.args[1]["format"]["properties"]["outil"]["enum"]
+                self.assertEqual(choices, ["search_pdf"])
+
+    def test_repeated_clarification_cannot_block_a_document_search(self):
+        with patch.object(agent, "ollama_request", side_effect=[
+            tool_call("ask_for_details"), {"message": {"content": '{"outil":"ask_for_details"}'}},
+        ]):
+            result = agent.choose_tool("Quels éléments composent un SAN ?", None)
+        self.assertEqual(result, {"strategy": "hybrid", "source": "fallback"})
+
     def test_unknown_action_gets_one_corrective_model_call(self):
         with patch.object(agent, "ollama_request", side_effect=[
             tool_call("write_pdf"), {"message": {"content": '{"outil":"search_pdf"}'}},

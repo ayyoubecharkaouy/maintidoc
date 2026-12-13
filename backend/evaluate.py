@@ -147,7 +147,7 @@ def evaluate(
         print("  Pages trouvées — " + (", ".join(map(str, pages)) or "aucune"))
         if store is not None:
             print(f"  Index vectoriel — {store}")
-        if expected_store and (store is not None or "vector_store" not in result):
+        if expected_store and (case.strategy == "hybrid" or store is not None or "vector_store" not in result):
             store_checks.append(store == expected_store)
             if store != expected_store:
                 print(f"  Index attendu {expected_store} — index obtenu {store or 'inconnu'}")
@@ -174,11 +174,14 @@ def evaluate(
             citations.append(case.page in cited)
             print(f"  Page attendue {case.page} — " + (f"rang {rank}" if rank else f"absente du top {TOP_K}"))
             print("  Pages citées — " + (", ".join(map(str, cited)) or "aucune"))
-            issues = answer_issues(case, text) if text and answer["status"] == "ready" else ["aucune réponse"]
+            if answer["status"] == "clarification":
+                issues = ["précision demandée"]
+            else:
+                issues = answer_issues(case, text) if text and answer["status"] == "ready" else ["aucune réponse"]
             content_checks.append(not issues)
             print("  Critères de réponse — " + (", ".join(issues) or "OK"))
         print(f"  Réponse attendue — {case.expected}")
-        print("  Réponse obtenue — " + (text or "aucune réponse"))
+        print("  Réponse obtenue — " + (text or answer.get("message") or "aucune réponse"))
 
     print()
     if ranks:

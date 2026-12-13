@@ -58,6 +58,18 @@ class EvaluationTests(unittest.TestCase):
                 evaluate.evaluate("http://localhost:8000", 30, require_agent=True)
         search.assert_called_once()
 
+    def test_unexpected_clarification_counts_as_a_missed_vector_search(self):
+        case = evaluate.TestCase("Quels éléments composent un SAN ?", "Serveurs et stockage.", 40, strategy="hybrid")
+        responses = {case.question: {
+            "results": [], "strategy": "clarification", "agent": "model", "vector_store": None,
+            "answer": {"status": "clarification", "message": "Précise l’équipement."},
+        }}
+        with patch.object(evaluate, "load_questions", return_value=[case]):
+            self.assertEqual(evaluate.evaluate("http://localhost:8000", 30, expected_store="qdrant", responses=responses), 1)
+        report = self.output.getvalue()
+        self.assertIn("Recherches vectorielles avec qdrant — 0/1", report)
+        self.assertIn("Réponse obtenue — Précise l’équipement.", report)
+
 
 if __name__ == "__main__":
     unittest.main()
