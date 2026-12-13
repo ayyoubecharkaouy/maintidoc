@@ -44,6 +44,12 @@ DISTANCE_RANGE = re.compile(
     r"\s+\d+(?:[.,]\d+)?\s*(?:km|cm|mm|m|ft)\s*[-–—]\s*"
     r"(\d+(?:[.,]\d+)?)\s*(km|cm|mm|m|ft)\b", re.IGNORECASE,
 )
+PROTOCOL_QUESTION = re.compile(
+    r"^(?:quel protocole (?:réseau|de transport) (?:utilise|emploie) ([\w-]+)"
+    r"|which (?:network|transport) protocol does ([\w-]+) use)\s*[?.]?$",
+    re.IGNORECASE,
+)
+PROTOCOL_NAME = r"[A-Z][A-Z0-9]{1,11}(?:/[A-Z][A-Z0-9]{1,11})?"
 EVIDENCE_STOP_WORDS = STOP_WORDS | set(
     "page pages role sert quoi donne types type entre chaque plusieurs peuvent peut this can each other "
     "according figure montre met relation selon".split()
@@ -180,6 +186,36 @@ def maximum_distance(question: str, pages: list[str], contexts: list[dict]) -> d
             "pages": [page], "source_excerpt": row}
 
 
+def network_protocol(question: str, excerpts: list[Evidence]) -> dict | None:
+    query = PROTOCOL_QUESTION.fullmatch(" ".join(question.split()))
+    if not query:
+        return None
+    subject = query[1] or query[2]
+    assertion = re.compile(
+        rf"(?<![\w-])(?i:{re.escape(subject)})(?![\w-])"
+        rf"\s+(?i:uses?|runs? over|operates? over|utilise|emploie|fonctionne sur)\s+"
+        rf"(?P<protocol>{PROTOCOL_NAME})(?![\w/-])",
+    )
+    observed = {}
+    for item in excerpts:
+        for sentence in SENTENCE_BREAK.split(item.text):
+            for match in assertion.finditer(sentence):
+                qualifier = sentence[match.end():]
+                if re.match(r"\s*(?:and|or|et|ou)\b", qualifier, re.IGNORECASE):
+                    return None
+                if re.match(r"\s*(?:only\s+)?(?:for discovery|to discover|pour la découverte|pour découvrir)\b",
+                            qualifier, re.IGNORECASE):
+                    continue
+                observed.setdefault(match["protocol"], (item.page, sentence))
+    if len(observed) != 1:
+        return None
+    protocol, (page, sentence) = next(iter(observed.items()))
+    return {
+        "status": "ready", "text": f"{subject} utilise {protocol}.",
+        "pages": [page], "source_excerpt": sentence,
+    }
+
+
 def generate(
     question: str, pages: list[str], cache: Path, hits: list[dict],
     read_image_detail: Callable[[int], dict] | None = None,
@@ -253,8 +289,10 @@ def generate(
                 text = f"{text} {image_text}"[:1100]
         candidates.append((score(text), Evidence(page, source, text)))
     candidates.sort(key=lambda candidate: candidate[0], reverse=True)
-    excerpts = [item for _, item in candidates[:3]]
-    return ask(question, excerpts) if excerpts else {"status": "insufficient"}
+    excerpts = [item for _, item in candidates]
+    if protocol := network_protocol(question, excerpts):
+        return protocol
+    return ask(question, excerpts[:3]) if excerpts else {"status": "insufficient"}
 
 
 def matching_panel(terms: set[str], panels: list[dict]) -> dict | None:

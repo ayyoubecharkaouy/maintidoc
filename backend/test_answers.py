@@ -143,3 +143,30 @@ class AnswerEvidenceTests(TestCase):
             )
         self.assertEqual(result, {"status": "insufficient"})
         chat.assert_not_called()
+
+    def test_network_protocol_uses_transport_evidence_instead_of_discovery(self):
+        discovery = "PXE uses DHCP for discovery."
+        transport = "Because PXE uses UDP, it can operate on an IP network."
+        hits = [
+            {"page": 1, "source": "text", "excerpt": discovery},
+            {"page": 2, "source": "text", "excerpt": transport},
+        ]
+        with patch.object(answers, "ollama_request") as chat:
+            result = answers.generate("Quel protocole réseau utilise PXE ?", [discovery, transport], self.cache, hits)
+        chat.assert_not_called()
+        self.assertEqual(result, {
+            "status": "ready", "text": "PXE utilise UDP.", "pages": [2], "source_excerpt": transport,
+        })
+
+    def test_does_not_choose_a_protocol_when_direct_evidence_offers_several(self):
+        question = "Which transport protocol does NFS use?"
+        self.assertIsNone(answers.network_protocol(
+            question,
+            [answers.Evidence(1, "text", "NFS uses TCP."), answers.Evidence(2, "text", "NFS uses UDP.")],
+        ))
+        self.assertIsNone(answers.network_protocol(
+            question, [answers.Evidence(1, "text", "NFS uses TCP or UDP.")],
+        ))
+        self.assertIsNone(answers.network_protocol(
+            "Quel protocole de découverte utilise NFS ?", [answers.Evidence(1, "text", "NFS uses TCP.")],
+        ))
