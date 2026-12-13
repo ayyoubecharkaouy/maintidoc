@@ -31,13 +31,17 @@ function DocumentSearch({ documentUrl }) {
         const data = await response.json().catch(() => null);
         if (controller.signal.aborted) return;
         if (!response.ok) {
+          setResult(null);
           setError(typeof data?.detail === 'string' ? data.detail : 'Impossible de rechercher dans ce PDF.');
           return;
         }
         setResult(data);
         if (isSearchPending(data)) timer = setTimeout(loadResults, 3000);
       } catch {
-        if (!controller.signal.aborted) setError('Impossible de rechercher dans ce PDF.');
+        if (!controller.signal.aborted) {
+          setResult(null);
+          setError('Impossible de rechercher dans ce PDF.');
+        }
       } finally {
         if (!controller.signal.aborted) setSearching(false);
       }
@@ -92,7 +96,7 @@ function DocumentSearch({ documentUrl }) {
             {result.total === 1 && '1 page trouvée.'}
             {result.total > 1 && `${result.total} pages trouvées.`}
             {result.total > result.results.length && ` Les ${result.results.length} premières sont affichées.`}
-            {result.ocr_status === 'indexing' && ' Analyse des images en cours. Les résultats se mettent à jour.'}
+            {result.ocr_status === 'indexing' && isSearchPending(result) && ' Analyse des images en cours. Les résultats se mettent à jour.'}
             {result.semantic_status === 'loading' && ' Ollama prépare le modèle et la question. La recherche reprendra automatiquement.'}
             {result.semantic_status === 'indexing' && ' Préparation de la recherche par sens. Les résultats se mettent à jour.'}
           </p>

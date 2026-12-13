@@ -25,6 +25,23 @@ class OllamaError(Exception):
     pass
 
 
+def ollama_error_message(error: HTTPError) -> str:
+    with error:
+        if error.code == 404:
+            return f"Le modèle est introuvable. Lance ollama pull {MODEL}."
+        try:
+            payload = json.loads(error.read(8192)) if error.fp is not None else {}
+        except (OSError, ValueError):
+            payload = {}
+
+    detail = payload.get("error", "") if isinstance(payload, dict) else ""
+    if isinstance(detail, str) and "llama-server binary not found" in detail:
+        return "L’installation d’Ollama est incomplète. Démarre Ollama depuis l’installation complète."
+    if error.code == 499 or (isinstance(detail, str) and "timed out waiting for llama-server" in detail):
+        return "Ollama a interrompu le chargement du modèle. Vérifie le serveur puis relance la recherche."
+    return f"Ollama a renvoyé une erreur HTTP {error.code}. Consulte le journal d’Ollama."
+
+
 def embed(texts: list[str]) -> list[array]:
     request = Request(
         f"{OLLAMA_URL}/api/embed",
@@ -36,9 +53,7 @@ def embed(texts: list[str]) -> list[array]:
         with urlopen(request, timeout=OLLAMA_REQUEST_TIMEOUT) as response:
             payload = json.load(response)
     except HTTPError as error:
-        if error.code == 404:
-            raise OllamaError(f"Le modèle est introuvable. Lance ollama pull {MODEL}.") from error
-        raise OllamaError("Ollama n’a pas pu analyser ce texte.") from error
+        raise OllamaError(ollama_error_message(error)) from error
     except TimeoutError as error:
         raise OllamaError("Ollama a dépassé le délai de chargement ou d’analyse du modèle.") from error
     except OSError as error:
