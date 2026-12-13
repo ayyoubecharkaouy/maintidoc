@@ -3,7 +3,7 @@ import unicodedata
 from collections import Counter
 from collections.abc import Iterable
 
-WORD = re.compile(r"[^\W_]+(?:[-_.][^\W_]+)*")
+WORD = re.compile(r"\bbuilt\s+on\b|[^\W_]+(?:[-_.][^\W_]+)*", re.IGNORECASE)
 STOP_WORDS = set(
     "a an au aux avec ce ces cette comment dans de des du d en est et il ils la le les leur l par pour que quel "
     "quelle quels quelles qui selon sont sur un une what which the of in and for are is to does do from how that "
@@ -14,6 +14,10 @@ TERM_GROUPS = (
     ("major", "main", "key", "primary", "grand", "grands", "principal", "principaux"),
     ("three", "trois", "3"),
     ("component", "components", "composant", "composants", "element", "elements"),
+    (
+        "compose", "composent", "composee", "composees", "composed",
+        "consist", "consists", "comprise", "comprises", "built on",
+    ),
     ("system", "systems", "systeme", "systemes"),
     ("storage", "stockage"),
     ("connect", "connected", "connects", "relie", "relies"),
@@ -25,7 +29,7 @@ TERM_ALIASES = {term: group[0] for group in TERM_GROUPS for term in group}
 
 
 def canonical_term(text: str) -> str:
-    folded = unicodedata.normalize("NFKD", text.casefold())
+    folded = unicodedata.normalize("NFKD", " ".join(text.casefold().split()))
     term = "".join(character for character in folded if not unicodedata.combining(character))
     return TERM_ALIASES.get(term, term)
 
