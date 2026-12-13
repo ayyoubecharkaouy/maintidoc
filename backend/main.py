@@ -330,7 +330,11 @@ def hits_on_page(text: str, cache: Path, page: int, query: str, reference: re.Pa
     sources = [(page, "text", " ".join(text.split()))]
     image = cache / f"{page}.txt"
     if image.is_file():
-        sources.append((page, "image", " ".join(image.read_text(encoding="utf-8").split())))
+        image_text = " ".join(image.read_text(encoding="utf-8").split())
+        if image_text and reference is None and answers.asks_about_image(query):
+            return [{"page": page, "source": "image", "excerpt": image_text[:230].rstrip()}]
+        if image_text:
+            sources.append((page, "image", image_text))
     if reference is not None:
         for _, source, passage in sources:
             match = reference.search(passage)

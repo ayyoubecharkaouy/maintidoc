@@ -116,7 +116,7 @@ async def prepare_response(state: SearchState, runtime: Runtime[SearchContext]) 
     if "source_excerpt" in response:
         hits = [
             {**hit, "excerpt": response["source_excerpt"]}
-            if hit["source"] == "image" and hit["page"] in response["pages"] else hit
+            if hit["page"] in response["pages"] else hit
             for hit in hits
         ]
     return {"result": {**result, "answer": response, "results": hits}}

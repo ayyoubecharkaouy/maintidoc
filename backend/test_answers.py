@@ -5,6 +5,11 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from . import answers
+from .main import hits_on_page
+
+
+def model_answer(number, citation, text):
+    return {"message": {"content": json.dumps({"extrait": number, "citation": citation, "reponse": text})}}
 
 
 class AnswerEvidenceTests(TestCase):
@@ -20,13 +25,15 @@ class AnswerEvidenceTests(TestCase):
             {"page": 1, "source": "text", "excerpt": "Le SAN est décrit ci-dessous."},
             {"page": 2, "source": "text", "excerpt": self.fact},
         ]
-        with patch.object(answers, "ollama_request", return_value={
-            "message": {"content": "Le SAN utilise deux chemins indépendants."},
-        }) as chat:
+        with patch.object(answers, "ollama_request", return_value=model_answer(
+            1, self.fact, "Le SAN utilise deux chemins indépendants.",
+        )) as chat:
             result = answers.generate("Combien de chemins utilise le SAN ?", pages, self.cache, hits)
         self.assertEqual(result["pages"], [2])
         payload = chat.call_args.args[1]
-        self.assertEqual(json.loads(payload["messages"][1]["content"])["extraits"], [self.fact])
+        self.assertEqual(json.loads(payload["messages"][1]["content"])["extraits"], [
+            {"numero": 1, "source": "text", "texte": self.fact},
+        ])
         self.assertNotIn("tools", payload)
 
     def test_skips_suspicious_ocr_details_before_using_labels(self):
@@ -53,17 +60,17 @@ class AnswerEvidenceTests(TestCase):
             "text": ocr,
             "panels": [{"title": "Consolidated Storage", "labels": [self.instruction]}],
         }
-        with patch.object(answers, "ollama_request", return_value={"message": {"content": "System z"}}):
+        with patch.object(answers, "ollama_request", return_value=model_answer(1, "System z", "System z")):
             result = answers.generate(
                 "Quels systèmes sont reliés au stockage central dans le schéma ?",
                 [""], self.cache, hits, read_image_detail=lambda page: details,
             )
-        self.assertEqual(result, {"status": "ready", "text": "System z", "pages": [1]})
+        self.assertEqual(result, {"status": "ready", "text": "System z", "pages": [1], "source_excerpt": "System z"})
 
     def test_plain_maintenance_procedures_can_still_answer_questions(self):
         procedure = "Inspectez les câbles et vérifiez les voyants des ports."
         hits = [{"page": 1, "source": "text", "excerpt": procedure}]
-        with patch.object(answers, "ollama_request", return_value={"message": {"content": procedure}}):
+        with patch.object(answers, "ollama_request", return_value=model_answer(1, procedure, procedure)):
             result = answers.generate("Que faut-il vérifier ?", [procedure], self.cache, hits)
         self.assertEqual(result["text"], procedure)
         self.assertEqual(result["pages"], [1])
@@ -78,3 +85,36 @@ class AnswerEvidenceTests(TestCase):
         }):
             result = answers.generate("Combien de chemins utilise le SAN ?", [self.fact], self.cache, hits)
         self.assertEqual(result, {"status": "insufficient"})
+
+    def test_compares_candidate_pages_and_only_cites_the_selected_evidence(self):
+        topics = "iSCSI packet format."
+        definition = "The iSCSI protocol transports SCSI packets over TCP/IP."
+        hits = [
+            {"page": 1, "source": "text", "excerpt": topics},
+            {"page": 2, "source": "text", "excerpt": definition},
+        ]
+        with patch.object(answers, "ollama_request", return_value=model_answer(2, definition, "TCP/IP.")) as chat:
+            result = answers.generate("Quel protocole réseau utilise iSCSI ?", [topics, definition], self.cache, hits)
+        chat.assert_called_once()
+        self.assertEqual(result["pages"], [2])
+        self.assertEqual(result["source_excerpt"], definition)
+
+        with patch.object(answers, "ollama_request", return_value=model_answer(1, definition, "TCP/IP.")):
+            result = answers.generate("Quel protocole réseau utilise iSCSI ?", [topics, definition], self.cache, hits)
+        self.assertEqual(result, {"status": "insufficient"})
+
+    def test_relevant_paragraph_can_supply_evidence_outside_the_displayed_excerpt(self):
+        diagram = "Figure VSAN test devices."
+        definition = "A VSAN enables the logical partition of SAN switches."
+        page = "\n\n".join([diagram, "Unrelated material. " * 80, definition])
+        hit = {"page": 1, "source": "text", "excerpt": diagram}
+        with patch.object(answers, "ollama_request", return_value=model_answer(1, definition, "Partition logique.")):
+            result = answers.generate("Quelle est la partition logique dans un VSAN ?", [page], self.cache, [hit])
+        self.assertEqual(result["source_excerpt"], definition)
+
+    def test_requested_diagram_uses_ocr_even_if_the_page_has_matching_native_text(self):
+        (self.cache / "1.txt").write_text("Servers\n Storage\n", encoding="utf-8")
+        hits = hits_on_page(
+            "Le schéma du SAN apparaît sur cette page.", self.cache, 1, "Que montre le schéma de la page 1 ?", None,
+        )
+        self.assertEqual(hits, [{"page": 1, "source": "image", "excerpt": "Servers Storage"}])
