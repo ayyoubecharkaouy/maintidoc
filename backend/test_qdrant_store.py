@@ -92,6 +92,7 @@ class QdrantTests(unittest.TestCase):
         self.service.interrupt_ocr = False
         self.remote.publish(self.vectors)
         self.assertTrue(self.remote.ready())
+
         self.assertEqual(self.service.writes, 2)
         self.remote.publish(self.vectors)
         self.assertEqual(self.service.writes, 2)
@@ -104,6 +105,13 @@ class QdrantTests(unittest.TestCase):
         self.assertTrue(other.ready())
         self.assertTrue(self.remote.ready())
         self.assertEqual(other.count("text"), 1)
+
+    def test_extended_fusion_preserves_order_of_the_first_five_pages(self):
+        dense = [{"page": page, "source": "text", "excerpt": "Dense"} for page in range(1, 6)]
+        lexical = [{"page": page, "source": "text", "excerpt": "Lexical"} for page in range(6, 11)]
+        extended = semantic.fuse_results(dense, lexical, limit=10)
+        self.assertEqual(len(extended), 10)
+        self.assertEqual(extended[:5], semantic.fuse_results(dense, lexical))
 
     def test_search_reuses_sqlite_vectors_then_reads_qdrant(self):
         index = self.cache / "embeddings.sqlite3"

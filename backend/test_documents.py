@@ -99,3 +99,22 @@ class DocumentAccessTests(IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(ValueError, "déjà rattaché"):
                 claim_document(document_id, "autre")
             await self.check_reads(client, base, 200)
+
+    async def test_extended_search_returns_ten_and_preserves_the_default_prefix(self):
+        auth.create_user("proprietaire", self.password, "reader")
+        pages = [f"Page {page}. Référence EXAMPLE-CABLE-987." for page in range(1, 12)]
+        async with main.app.router.lifespan_context(main.app), self.client() as client:
+            await self.login(client, "proprietaire")
+            query = {"q": "Document EXAMPLE-CABLE-987", "mode": "semantic"}
+            with patch.object(main, "manual_pages", return_value=pages):
+                default = await client.get("/document/search", params=query)
+                extended = await client.get("/document/search", params={**query, "limit": 10})
+                invalid = await client.get("/document/search", params={**query, "limit": 11})
+        self.assertEqual(default.status_code, 200, default.text)
+        self.assertEqual(extended.status_code, 200, extended.text)
+        self.assertEqual(len(default.json()["results"]), 5)
+        self.assertEqual(len(extended.json()["results"]), 10)
+        self.assertEqual(default.json()["result_limit"], 5)
+        self.assertEqual(extended.json()["result_limit"], 10)
+        self.assertEqual(extended.json()["results"][:5], default.json()["results"])
+        self.assertEqual(invalid.status_code, 422)

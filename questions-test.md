@@ -2,9 +2,11 @@
 
 Le document de référence est [doc.pdf](doc.pdf), le manuel IBM *Introduction to Storage Area Networks*. Les numéros indiquent les pages du fichier PDF, telles qu’elles apparaissent dans le lecteur.
 
-Depuis la racine du projet, lance `python3 backend/evaluate.py --top1 --agent` avec MaintiDoc démarré. Dans les critères, chaque groupe séparé par `;` doit être présent. Le signe `/` sépare les formulations acceptées dans un même groupe et les termes à exclure.
+Depuis la racine du projet, lance `python3 backend/evaluate.py --username ayyoub --top1 --agent` avec MaintiDoc démarré. Dans les critères, chaque groupe séparé par `;` doit être présent. Le signe `/` sépare les formulations acceptées dans un même groupe et les termes à exclure.
 
 Pour charger directement le code du dossier avec Qdrant et Ollama démarrés, lance `QDRANT_URL=http://127.0.0.1:6333 backend/.venv/bin/python backend/evaluate.py --local --top1 --store qdrant --agent`.
+
+Le [jeu d’évaluation étendu](questions-evaluation.md) sert à mesurer le classement sur d’autres questions et à examiner les erreurs avant tout entraînement.
 
 | Question | Réponse attendue | Page du PDF | Critères de réponse | Termes à exclure | Stratégie |
 | --- | --- | --- | --- | --- | --- |

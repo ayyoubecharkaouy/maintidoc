@@ -7,6 +7,7 @@ import unicodedata
 from dataclasses import dataclass
 from functools import partial
 from getpass import getpass
+from math import log2
 from pathlib import Path
 from time import monotonic, sleep
 from urllib.error import HTTPError, URLError
@@ -16,6 +17,7 @@ from urllib.request import HTTPCookieProcessor, Request, build_opener, urlopen
 
 QUESTIONS = Path(__file__).resolve().parents[1] / "questions-test.md"
 TOP_K = 5
+MRR_K = 10
 
 
 @dataclass(frozen=True)
@@ -26,33 +28,81 @@ class TestCase:
     required: str = "—"
     forbidden: str = "—"
     strategy: str = ""
+    alternate_pages: tuple[int, ...] = ()
+    supporting_pages: tuple[int, ...] = ()
+
+    @property
+    def expected_pages(self) -> tuple[int, ...]:
+        return (self.page, *self.alternate_pages) if self.page is not None else ()
+
+
+def page_numbers(field: str) -> tuple[int, ...]:
+    if field == "—":
+        return ()
+    pieces = [part.strip() for part in field.split(",")]
+    if any(not part.isascii() or not part.isdecimal() or int(part) < 1 for part in pieces):
+        raise ValueError(f"Pages de référence invalides — {field}")
+    pages = tuple(map(int, pieces))
+    if len(set(pages)) != len(pages):
+        raise ValueError(f"Pages de référence répétées — {field}")
+    return pages
 
 
 def load_questions(path: Path) -> list[TestCase]:
     cases = []
+    questions = set()
     for line in path.read_text(encoding="utf-8").splitlines():
         if not line.strip().startswith("|"):
             continue
         columns = [column.strip() for column in line.strip().strip("|").split("|")]
-        if len(columns) not in {3, 5, 6}:
+        if len(columns) not in {3, 5, 6, 7}:
             raise ValueError(f"Ligne de test invalide dans {path.name}")
-        question, expected, page, *checks = columns
-        if page == "Page du PDF" or set(page) == {"-"}:
+        question, expected, page_field, *checks = columns
+        if page_field in {"Page du PDF", "Pages du PDF"} or set(page_field) == {"-"}:
             continue
-        if not question or not expected or (page != "—" and (not page.isascii() or not page.isdecimal() or int(page) < 1)):
+        question = question.replace("`", "")
+        if not 1 <= len(question) <= 160 or not expected or question in questions:
             raise ValueError(f"Ligne de test invalide dans {path.name}")
+        pages = page_numbers(page_field)
+        supporting = page_numbers(checks.pop()) if len(checks) == 4 else ()
+        if supporting and (not pages or set(pages) & set(supporting)):
+            raise ValueError(f"Pages secondaires invalides dans {path.name}")
         if len(checks) == 3 and checks[-1] not in {"hybrid", "reference", "page", "clarification"}:
             raise ValueError(f"Stratégie inconnue dans {path.name}")
-        cases.append(TestCase(question.replace("`", ""), expected.replace("`", ""), None if page == "—" else int(page), *checks))
+        questions.add(question)
+        cases.append(TestCase(
+            question, expected.replace("`", ""), pages[0] if pages else None, *checks,
+            alternate_pages=pages[1:], supporting_pages=supporting,
+        ))
     if not cases:
         raise ValueError(f"Aucune question de test dans {path.name}")
     return cases
 
 
+def discounted_gain(grades: list[int]) -> float:
+    return sum((2**grade - 1) / log2(rank + 1) for rank, grade in enumerate(grades[:TOP_K], start=1))
+
+
+def ranking_scores(pages: list[int], expected: tuple[int, ...], supporting: tuple[int, ...]) -> tuple[int | None, float, float]:
+    relevant = set(expected)
+    rank = next((rank for rank, page in enumerate(pages[:MRR_K], start=1) if page in relevant), None)
+    recall = len(relevant.intersection(pages[:TOP_K])) / len(relevant)
+    grades = dict.fromkeys(supporting, 1) | dict.fromkeys(expected, 2)
+    ideal_gain = discounted_gain(sorted(grades.values(), reverse=True))
+    # Repeated result pages do not earn additional relevance.
+    gain = discounted_gain([grades.pop(page, 0) for page in pages[:TOP_K]])
+    return rank, recall, gain / ideal_gain
+
+
+def search_parameters(question: str) -> dict:
+    return {"q": question, "mode": "semantic", "answer": "true", "limit": MRR_K}
+
+
 def normalized_words(text: str) -> str:
     folded = unicodedata.normalize("NFKD", text.casefold())
     plain = "".join(character for character in folded if not unicodedata.combining(character))
-    return " " + re.sub(r"[\W_]+", " ", plain).strip() + " "
+    words = re.findall(r"\d+(?:[.,]\d+)+|[^\W_]+", plain)
+    return " " + " ".join(word.replace(",", ".") for word in words) + " "
 
 
 def answer_issues(case: TestCase, text: str) -> list[str]:
@@ -84,11 +134,13 @@ def is_pending(result: dict) -> bool:
     pending = ocr_status == "indexing" or semantic_status in {"loading", "indexing"} or answer.get("status") == "generating"
     if not pending and (not isinstance(result.get("results"), list) or answer.get("status") not in {"ready", "insufficient", "clarification"}):
         raise ValueError("Le backend n’a pas renvoyé de résultat complet.")
+    if not pending and result.get("result_limit") != MRR_K:
+        raise ValueError("Ce backend ne mesure pas jusqu’au dixième résultat. Utilise --local ou redémarre le backend.")
     return pending
 
 
 def search(backend_url: str, question: str, timeout: int, *, opener=None) -> dict:
-    params = urlencode({"q": question, "mode": "semantic", "answer": "true"})
+    params = urlencode(search_parameters(question))
     url = f"{backend_url.rstrip('/')}/document/search?{params}"
     deadline = monotonic() + timeout
     announced = False
@@ -127,9 +179,12 @@ def evaluate(
     backend_url: str, timeout: int, *, require_top1: bool = False,
     expected_store: str | None = None, require_agent: bool = False,
     responses: dict[str, dict] | None = None, opener=None,
+    questions_path: Path | None = None, report_path: Path | None = None,
 ) -> int:
-    cases = load_questions(QUESTIONS)
+    cases = load_questions(questions_path or QUESTIONS)
     ranks = []
+    recalls = []
+    ndcgs = []
     citations = []
     abstentions = []
     clarifications = []
@@ -137,18 +192,27 @@ def evaluate(
     agent_checks = []
     content_checks = []
     store_checks = []
+    report = []
     search_question = partial(search, opener=opener) if opener else search
     for number, case in enumerate(cases, start=1):
         print(f"\n[{number}/{len(cases)}] {case.question}", flush=True)
         result = search_question(backend_url, case.question, timeout) if responses is None else responses[case.question]
         if require_agent and "agent" not in result:
             raise ValueError("Ce backend ne fournit pas les décisions de l’agent. Utilise --local pour tester le code actuel.")
-        pages = [hit["page"] for hit in result["results"][:TOP_K]]
+        pages = [hit["page"] for hit in result["results"][:MRR_K]]
         answer = result["answer"]
         cited = answer.get("pages", [])
         text = answer.get("text", "")
         store = result.get("vector_store")
         strategy = result.get("strategy")
+        entry = {
+            "question": case.question, "expected_answer": case.expected,
+            "expected_pages": case.expected_pages, "supporting_pages": case.supporting_pages,
+            "retrieved_pages": pages, "cited_pages": cited, "expected_strategy": case.strategy,
+            "strategy": strategy, "agent": result.get("agent"), "vector_store": store,
+            "answer_status": answer["status"],
+        }
+        issues = []
         print("  Pages trouvées — " + (", ".join(map(str, pages)) or "aucune"))
         if store is not None:
             print(f"  Index vectoriel — {store}")
@@ -156,44 +220,75 @@ def evaluate(
             store_checks.append(store == expected_store)
             if store != expected_store:
                 print(f"  Index attendu {expected_store} — index obtenu {store or 'inconnu'}")
+                issues.append("index_vectoriel")
         if case.strategy:
             strategies.append(strategy == case.strategy)
             print(f"  Stratégie — {strategy or 'inconnue'} (attendue {case.strategy})")
+            if strategy != case.strategy:
+                issues.append("stratégie")
         if require_agent and case.strategy in {"hybrid", "page"}:
             source = result.get("agent")
             agent_checks.append(source == "model")
             print(f"  Décision — {'modèle' if source == 'model' else source or 'inconnue'}")
+            if source != "model":
+                issues.append("décision_agent")
         if case.strategy == "clarification":
             clarification = answer.get("message", "")
             passed = answer["status"] == "clarification" and bool(clarification.strip()) and not pages and not cited
             clarifications.append(passed)
             print(f"  Clarification attendue — {'OK' if passed else 'échec'}")
+            if not passed:
+                issues.append("clarification")
             text = clarification or text
         elif case.page is None:
-            passed = result.get("total") == 0 and not pages and not cited and not text and answer["status"] == "insufficient"
+            passed = not cited and not text and answer["status"] == "insufficient"
+            if case.strategy == "reference":
+                passed = passed and result.get("total") == 0 and not pages
             abstentions.append(passed)
             print(f"  Abstention attendue — {'OK' if passed else 'échec'}")
+            if not passed:
+                issues.append("abstention")
         else:
-            rank = pages.index(case.page) + 1 if case.page in pages else None
+            rank, recall, ndcg = ranking_scores(pages, case.expected_pages, case.supporting_pages)
             ranks.append(rank)
-            citations.append(case.page in cited)
-            print(f"  Page attendue {case.page} — " + (f"rang {rank}" if rank else f"absente du top {TOP_K}"))
+            recalls.append(recall)
+            ndcgs.append(ndcg)
+            citation_ok = bool(set(case.expected_pages).intersection(cited))
+            citations.append(citation_ok)
+            entry.update(rank=rank, recall_at_5=recall, ndcg_at_5=ndcg)
+            if rank is None or rank > (1 if require_top1 else TOP_K):
+                issues.append("classement")
+            if not citation_ok:
+                issues.append("citation")
+            expected_pages = ", ".join(map(str, case.expected_pages))
+            print(f"  Pages attendues {expected_pages} — " + (f"rang {rank}" if rank else f"absentes du top {MRR_K}"))
             print("  Pages citées — " + (", ".join(map(str, cited)) or "aucune"))
             if answer["status"] == "clarification":
-                issues = ["précision demandée"]
+                content_issues = ["précision demandée"]
             else:
-                issues = answer_issues(case, text) if text and answer["status"] == "ready" else ["aucune réponse"]
-            content_checks.append(not issues)
-            print("  Critères de réponse — " + (", ".join(issues) or "OK"))
+                content_issues = answer_issues(case, text) if text and answer["status"] == "ready" else ["aucune réponse"]
+            content_checks.append(not content_issues)
+            if content_issues:
+                issues.append("contenu")
+            entry["content_issues"] = content_issues
+            print("  Critères de réponse — " + (", ".join(content_issues) or "OK"))
         print(f"  Réponse attendue — {case.expected}")
-        print("  Réponse obtenue — " + (text or answer.get("message") or "aucune réponse"))
+        obtained = text or answer.get("message") or ""
+        print("  Réponse obtenue — " + (obtained or "aucune réponse"))
+        entry.update(answer=obtained, issues=issues)
+        report.append(entry)
 
     print()
+    metrics = {}
     if ranks:
-        recall = sum(rank is not None for rank in ranks)
-        mrr = sum(1 / rank for rank in ranks if rank is not None) / len(ranks)
-        print(f"Recall@{TOP_K} — {recall}/{len(ranks)}")
-        print(f"MRR@{TOP_K} — {mrr:.3f}")
+        mrr5 = sum(1 / rank for rank in ranks if rank is not None and rank <= TOP_K) / len(ranks)
+        mrr10 = sum(1 / rank for rank in ranks if rank is not None) / len(ranks)
+        metrics = {"recall_at_5": sum(recalls) / len(ranks), "ndcg_at_5": sum(ndcgs) / len(ranks),
+                   "mrr_at_5": mrr5, "mrr_at_10": mrr10}
+        print(f"Recall@{TOP_K} — {metrics['recall_at_5']:.3f}")
+        print(f"nDCG@{TOP_K} — {metrics['ndcg_at_5']:.3f}")
+        print(f"MRR@{TOP_K} — {mrr5:.3f}")
+        print(f"MRR@{MRR_K} — {mrr10:.3f}")
         print(f"Pages attendues au premier rang — {ranks.count(1)}/{len(ranks)}")
         print(f"Pages attendues citées — {sum(citations)}/{len(citations)}")
         print(f"Critères de réponse vérifiés — {sum(content_checks)}/{len(content_checks)}")
@@ -207,18 +302,24 @@ def evaluate(
         print(f"Recherches vectorielles avec {expected_store} — {sum(store_checks)}/{len(store_checks)}")
     if require_agent:
         print(f"Décisions du modèle attendues — {sum(agent_checks)}/{len(agent_checks)}")
-    ranking_passes = all(rank == 1 for rank in ranks) if require_top1 else all(ranks)
+    ranking_passes = all(rank is not None and rank <= (1 if require_top1 else TOP_K) for rank in ranks)
     stores_pass = not expected_store or (bool(store_checks) and all(store_checks))
     agent_passes = not require_agent or (bool(agent_checks) and all(agent_checks))
     all_pass = all((
         ranking_passes, all(citations), all(content_checks), all(abstentions),
         all(clarifications), all(strategies), stores_pass, agent_passes,
     ))
+    if report_path:
+        report_path.write_text(
+            json.dumps({"passed": all_pass, "metrics": metrics, "cases": report}, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        print(f"Rapport JSON écrit dans {report_path}")
     return 0 if all_pass else 1
 
 
 async def local_question(client, question: str, timeout: int) -> dict:
-    params = {"q": question, "mode": "semantic", "answer": "true"}
+    params = search_parameters(question)
     try:
         async with asyncio.timeout(timeout):
             while True:
@@ -233,7 +334,7 @@ async def local_question(client, question: str, timeout: int) -> dict:
         raise ValueError(f"Délai de {timeout} secondes dépassé pour la question « {question} ».") from error
 
 
-async def local_responses(timeout: int) -> dict[str, dict]:
+async def local_responses(timeout: int, questions_path: Path | None = None) -> dict[str, dict]:
     from unittest.mock import patch
 
     from httpx import ASGITransport, AsyncClient
@@ -245,9 +346,10 @@ async def local_responses(timeout: int) -> dict[str, dict]:
         import auth
         from main import app
 
-    cases = load_questions(QUESTIONS)
+    cases = load_questions(questions_path or QUESTIONS)
     results = {}
     failure = None
+
     async def benchmark_session():
         return auth.Session(username="evaluation", role="reader", csrf_token="")
 
@@ -293,20 +395,26 @@ def main() -> int:
     parser.add_argument("--local", action="store_true", help="Teste le code actuel directement, avec ses services Qdrant et Ollama")
     parser.add_argument("--username", default=os.getenv("MAINTIDOC_EVAL_USERNAME"),
                         help="Compte utilisé pour tester un backend en cours d’exécution")
+    parser.add_argument("--questions", type=Path, default=QUESTIONS, help="Fichier Markdown des questions et des pages attendues")
+    parser.add_argument("--report", type=Path, help="Enregistre les mesures et les erreurs par question dans un fichier JSON")
     options = parser.parse_args()
     if options.timeout < 1:
         parser.error("--timeout doit être supérieur à zéro.")
     if not options.local and not options.username:
         parser.error("Indique --username pour te connecter au backend, ou utilise --local.")
 
+    if options.report and options.report.resolve() == options.questions.resolve():
+        parser.error("Choisis un fichier de rapport différent du fichier de questions.")
+
     try:
-        responses = asyncio.run(local_responses(options.timeout)) if options.local else None
+        responses = asyncio.run(local_responses(options.timeout, options.questions)) if options.local else None
         opener = None
         if not options.local:
             password = os.getenv("MAINTIDOC_EVAL_PASSWORD") or getpass("Mot de passe MaintiDoc : ")
             opener = authenticated_opener(options.backend_url, options.username, password)
         return evaluate(options.backend_url, options.timeout, require_top1=options.top1,
-                        expected_store=options.store, require_agent=options.agent, responses=responses, opener=opener)
+                        expected_store=options.store, require_agent=options.agent, responses=responses, opener=opener,
+                        questions_path=options.questions, report_path=options.report)
     except (OSError, ValueError) as error:
         print(f"\nÉvaluation interrompue — {error}")
         return 2

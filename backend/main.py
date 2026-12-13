@@ -351,7 +351,7 @@ def hits_on_page(text: str, cache: Path, page: int, query: str, reference: re.Pa
 
 async def search_document(
     application: FastAPI, path: Path, pages: list[str], query: str, mode: Literal["keyword", "semantic"],
-    *, answer: bool = False,
+    *, answer: bool = False, limit: int | None = None,
 ) -> dict:
     query = query.strip()
     if not query:
@@ -362,17 +362,21 @@ async def search_document(
     if mode == "keyword":
         status = start_image_index(application, path, cache)
         pattern = re.compile(re.escape(" ".join(query.split())), re.IGNORECASE)
-        results = await run_sync(search_pages, pages, pattern, cache)
+        results = await run_sync(search_pages, pages, pattern, cache, limit or SEARCH_RESULT_LIMIT)
         return {**results, "ocr_status": status}
+
+    result_limit = limit or semantic.RESULT_LIMIT
 
     async def retrieve(pattern: re.Pattern[str] | None) -> dict:
         status = start_image_index(application, path, cache)
         if pattern is not None:
-            results = await run_sync(search_pages, pages, pattern, cache, semantic.RESULT_LIMIT)
+            results = await run_sync(search_pages, pages, pattern, cache, result_limit)
             results = {**results, "semantic_status": "ready", "vector_store": None}
         else:
             try:
-                results = await semantic.search(application.state, cache, pages, query, ocr_pending=status == "indexing")
+                results = await semantic.search(
+                    application.state, cache, pages, query, ocr_pending=status == "indexing", limit=result_limit,
+                )
             except semantic.OllamaError as error:
                 raise HTTPException(status_code=503, detail=str(error)) from error
         return {**results, "ocr_status": status}
@@ -389,8 +393,11 @@ async def search_document(
         hits = await run_sync(hits_on_page, pages[number - 1], cache, number, query, reference)
         return {"total": len(hits), "results": hits, "semantic_status": "ready", "ocr_status": status, "vector_store": None}
 
-    respond = partial(answers.answer_for, application.state, query, pages, cache,
-                      read_image_detail=partial(diagram_details, path, cache))
+    def respond(hits: list[dict]) -> dict:
+        return answers.answer_for(
+            application.state, query, pages, cache, hits[:semantic.RESULT_LIMIT],
+            read_image_detail=partial(diagram_details, path, cache),
+        )
     context = workflow.SearchContext(
         hybrid=partial(retrieve, None),
         reference=partial(retrieve, reference) if reference is not None and requested is None else None,
@@ -399,7 +406,8 @@ async def search_document(
         read_page=partial(retrieve_page, page) if page is not None else None,
         clarification=clarification,
     )
-    return await workflow.run_search(query, context)
+    result = await workflow.run_search(query, context)
+    return {**result, "result_limit": result_limit}
 
 
 def pdf_response(path: Path, filename: str) -> FileResponse:
@@ -428,11 +436,11 @@ def get_manual_page(page_number: int) -> dict[str, int | str]:
 @documents.get("/document/search")
 async def search_manual(
     request: Request, q: str = Query(min_length=1, max_length=160), mode: Literal["keyword", "semantic"] = "keyword",
-    answer: bool = False,
+    answer: bool = False, limit: int | None = Query(default=None, ge=1, le=semantic.MAX_RESULTS),
 ) -> dict:
     path = manual_pdf()
     pages = await run_sync(manual_pages, pdf_version(path))
-    return await search_document(request.app, path, pages, q, mode, answer=answer)
+    return await search_document(request.app, path, pages, q, mode, answer=answer, limit=limit)
 
 
 @documents.post("/documents", status_code=201)
@@ -495,9 +503,10 @@ def get_uploaded_page(document_id: UUID, page_number: int, path: UploadedPDF) ->
 async def search_uploaded_document(
     request: Request, document_id: UUID, path: UploadedPDF, q: str = Query(min_length=1, max_length=160),
     mode: Literal["keyword", "semantic"] = "keyword", answer: bool = False,
+    limit: int | None = Query(default=None, ge=1, le=semantic.MAX_RESULTS),
 ) -> dict:
     pages = await run_sync(uploaded_pages, path, document_id)
-    return await search_document(request.app, path, pages, q, mode, answer=answer)
+    return await search_document(request.app, path, pages, q, mode, answer=answer, limit=limit)
 
 
 app.include_router(documents)

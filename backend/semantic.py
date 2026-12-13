@@ -27,6 +27,7 @@ QDRANT_URL = os.environ.get("QDRANT_URL", "").strip().rstrip("/")
 PASSAGE_LENGTH = 2400
 BATCH_SIZE = 4
 RESULT_LIMIT = 5
+MAX_RESULTS = 2 * RESULT_LIMIT
 RRF_CONSTANT = 60
 CONTEXT_LENGTH = 1100
 SECTION_HEADING = re.compile(r"^[ \t]*\d+(?:\.\d+)+[ \t]+(\S[^\n]*)", re.MULTILINE)
@@ -156,6 +157,7 @@ def dense_ranking(query: array, passages: list[Passage], vectors: dict[str, arra
 
 def rank_pages(
     pages: list[str], cache: Path, index: Path, query: array, question: str, ocr_pending: bool,
+    limit: int = RESULT_LIMIT,
 ) -> tuple[list[dict[str, int | str]], list[tuple[str, str]], dict[str, int]]:
     passages = list(document_passages(pages, cache))
     distinct = {fingerprint: passage for _, _, passage, fingerprint in passages}
@@ -179,16 +181,17 @@ def rank_pages(
             dense = dense_ranking(query, passages, vectors)
 
     lexical = lexical_ranking(question, ((page, source, passage) for page, source, passage, _ in passages))
-    hits = fuse_results(dense, lexical)
+    hits = fuse_results(dense, lexical, max(limit, RESULT_LIMIT))
     if len(hits) > 1 and hits[0]["source"] == "text":
-        context = section_order(question, source_contexts(pages, cache, hits))
+        context = section_order(question, source_contexts(pages, cache, hits[:RESULT_LIMIT]))
         first = context[0]["page"]
         hits.sort(key=lambda hit: hit["page"] != first)
-    return hits, [], {"indexed": total, "total": total}
+    return hits[:limit], [], {"indexed": total, "total": total}
 
 
 def fuse_results(
     dense: list[dict[str, int | str]], lexical: list[dict[str, int | str]],
+    limit: int = RESULT_LIMIT,
 ) -> list[dict[str, int | str]]:
     scores = {}
     evidence = {}
@@ -199,7 +202,7 @@ def fuse_results(
             evidence[page] = result
 
     pages = sorted(scores, key=scores.__getitem__, reverse=True)
-    return [evidence[page] for page in pages[:RESULT_LIMIT]]
+    return [evidence[page] for page in pages[:limit]]
 
 
 def source_contexts(pages: list[str], cache: Path, hits: list[dict]) -> list[dict]:
@@ -252,7 +255,7 @@ async def index_passages(state, index: Path, passages: list[tuple[str, str]]) ->
         state.embedding_jobs.pop(index, None)
 
 
-async def search(state, cache: Path, pages: list[str], query: str, *, ocr_pending: bool) -> dict:
+async def search(state, cache: Path, pages: list[str], query: str, *, ocr_pending: bool, limit: int = RESULT_LIMIT) -> dict:
     vector = state.query_vectors.get(query)
     if vector is None:
         if query not in state.query_jobs:
@@ -266,7 +269,7 @@ async def search(state, cache: Path, pages: list[str], query: str, *, ocr_pendin
     state.query_vectors.move_to_end(query)
     index = cache / f"{MODEL.replace(':', '-')}.sqlite3"
     try:
-        results, missing, progress = await run_sync(rank_pages, pages, cache, index, vector, query, ocr_pending)
+        results, missing, progress = await run_sync(rank_pages, pages, cache, index, vector, query, ocr_pending, limit)
     except QdrantError as error:
         return {"total": 0, "results": [], "semantic_status": "error", "semantic_error": str(error)}
     response = {

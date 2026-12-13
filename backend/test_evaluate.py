@@ -2,6 +2,9 @@ import io
 import json
 import unittest
 from contextlib import redirect_stdout
+from math import log2
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from urllib.error import URLError
 
@@ -19,7 +22,8 @@ class EvaluationTests(unittest.TestCase):
         self.now += seconds
 
     def test_retries_a_timed_out_poll_after_generation_starts(self):
-        complete = {"results": [{"page": 65}], "answer": {"status": "ready", "text": "10 km.", "pages": [65]}}
+        complete = {"results": [{"page": 65}], "result_limit": 10,
+                    "answer": {"status": "ready", "text": "10 km.", "pages": [65]}}
         responses = iter([{"answer": {"status": "generating"}}, TimeoutError(), URLError(TimeoutError()), complete])
 
         def open_request(_url, timeout):
@@ -52,7 +56,7 @@ class EvaluationTests(unittest.TestCase):
         request.assert_called_once()
 
     def test_remote_search_reuses_the_authenticated_client(self):
-        complete = {"results": [], "answer": {"status": "insufficient"}}
+        complete = {"results": [], "result_limit": 10, "answer": {"status": "insufficient"}}
         with patch.object(evaluate, "build_opener") as build:
             open_request = build.return_value.open
             open_request.side_effect = [io.BytesIO(b"{}"), io.BytesIO(json.dumps(complete).encode())]
@@ -64,6 +68,59 @@ class EvaluationTests(unittest.TestCase):
         self.assertEqual(login_request.get_header("X-maintidoc-login"), "1")
         self.assertIsInstance(build.call_args.args[0], evaluate.HTTPCookieProcessor)
         self.assertTrue(open_request.call_args.args[0].startswith("http://localhost:8000/document/search?"))
+        self.assertIn("limit=10", open_request.call_args.args[0])
+
+    def test_old_backend_with_five_results_cannot_report_mrr_at_ten(self):
+        response = {"results": [], "answer": {"status": "insufficient"}}
+        with patch.object(evaluate, "urlopen", return_value=io.BytesIO(json.dumps(response).encode())):
+            with self.assertRaisesRegex(ValueError, "jusqu’au dixième résultat"):
+                evaluate.search("http://localhost:8000", "Question ?", 30)
+
+    def test_ndcg_credits_useful_pages_and_mrr_includes_rank_six_to_ten(self):
+        pages = [1, 2, 3, 4, 5, 6, 7, 42, 8, 9, 99]
+        rank, recall, ndcg = evaluate.ranking_scores(pages, (42, 99), (3,))
+        self.assertEqual(rank, 8)
+        self.assertEqual(recall, 0)
+        self.assertAlmostEqual(ndcg, (1 / log2(4)) / (3 + 3 / log2(3) + 1 / log2(4)))
+        self.assertEqual(evaluate.ranking_scores([42, 99, 3], (42, 99), (3,)), (1, 1.0, 1.0))
+
+    def test_decimal_distances_do_not_count_as_the_expected_integer(self):
+        case = evaluate.TestCase("Quelle distance ?", "2 km", 65, required="2 km")
+        self.assertTrue(evaluate.answer_issues(case, "1,2 km"))
+        self.assertFalse(evaluate.answer_issues(case, "De 0,5 m à 2 km."))
+
+    def test_report_includes_metric_at_ten_and_flags_rank_outside_top_five(self):
+        case = evaluate.TestCase("Quelle distance ?", "10 km", 65, required="10 km")
+        responses = {case.question: {
+            "results": [{"page": page} for page in [1, 2, 3, 4, 5, 65]],
+            "answer": {"status": "ready", "text": "10 km.", "pages": [65]},
+        }}
+        directory = Path(self.enterContext(TemporaryDirectory()))
+        report = directory / "report.json"
+        with patch.object(evaluate, "load_questions", return_value=[case]):
+            code = evaluate.evaluate("http://localhost:8000", 30, responses=responses, report_path=report)
+        self.assertEqual(code, 1)
+        saved = json.loads(report.read_text(encoding="utf-8"))
+        self.assertEqual(saved["metrics"]["mrr_at_10"], 1 / 6)
+        self.assertEqual(saved["metrics"]["mrr_at_5"], 0)
+        self.assertEqual(saved["cases"][0]["issues"], ["classement"])
+        self.assertEqual(saved["cases"][0]["rank"], 6)
+
+    def test_relevant_and_supporting_pages_from_the_extended_file(self):
+        dataset = evaluate.QUESTIONS.with_name("questions-evaluation.md")
+        cases = evaluate.load_questions(dataset)
+        self.assertEqual(len(cases), 13)
+        case = next(case for case in cases if case.question.startswith("Can members"))
+        self.assertEqual(case.expected_pages, (140, 141))
+        self.assertEqual(case.supporting_pages, (146,))
+
+    def test_hybrid_abstention_can_return_search_results(self):
+        case = evaluate.TestCase("Quel forfait ?", "Le manuel ne le donne pas.", None, strategy="hybrid")
+        results = {case.question: {
+            "strategy": "hybrid", "total": 1, "results": [{"page": 40}], "answer": {"status": "insufficient"},
+        }}
+        with patch.object(evaluate, "load_questions", return_value=[case]):
+            self.assertEqual(evaluate.evaluate("http://localhost:8000", 30, responses=results), 0)
 
     def test_agent_check_stops_on_an_old_backend(self):
         old_response = {"results": [], "strategy": "hybrid", "answer": {"status": "ready"}}
