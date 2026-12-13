@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
+import Maintenance from './maintenance';
 
 const manual = { name: 'Manuel SAN', url: '/api/document' };
 const maxPdfSize = 50_000_000;
@@ -269,6 +270,7 @@ export default function Home() {
       {error && <p className="document-error" role="alert">{error}</p>}
       <DocumentSearch key={`search:${activeDocument.url}`} documentUrl={activeDocument.url} />
       <PageText key={`text:${activeDocument.url}`} documentUrl={activeDocument.url} pageCount={activeDocument.pageCount} />
+      <Maintenance />
       <iframe className="document-viewer" src={activeDocument.url} title={`Aperçu de ${activeDocument.name}`} />
     </main>
   );

@@ -7,6 +7,10 @@ const nextConfig = {
   async rewrites() {
     return [
       {
+        source: '/api/maintenance/equipment/:id',
+        destination: new URL('/maintenance/equipment/:id', backendUrl).href,
+      },
+      {
         source: '/api/document',
         destination: new URL('/document', backendUrl).href,
       },

@@ -17,11 +17,12 @@ from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 
 if __package__:
-    from . import agent, answers, semantic, workflow
+    from . import agent, answers, maintenance_api, semantic, workflow
     from .lexical import lexical_ranking
 else:
     import agent
     import answers
+    import maintenance_api
     import semantic
     import workflow
     from lexical import lexical_ranking
@@ -56,6 +57,7 @@ async def lifespan(application: FastAPI):
 
 
 app = FastAPI(title="MaintiDoc", lifespan=lifespan)
+app.include_router(maintenance_api.router)
 
 
 def manual_pdf() -> Path:
