@@ -118,7 +118,8 @@ function DocumentSearch({ documentUrl }) {
             {answer?.status === 'generating' && ' Rédaction de la réponse en cours.'}
             {answer?.status === 'insufficient' && result.total > 0 && ' Les passages trouvés ne suffisent pas pour répondre.'}
             {result.ocr_status === 'indexing' && pending && ' Analyse des images en cours.'}
-            {result.semantic_status === 'loading' && ' Ollama prépare le modèle et la question. La recherche reprendra automatiquement.'}
+            {result.semantic_status === 'loading' && (result.strategy === 'planning'
+              ? ' Ollama choisit l’outil de recherche.' : ' Ollama prépare le modèle et la recherche reprendra automatiquement.')}
             {result.semantic_status === 'indexing' && ' Préparation de la recherche par sens.'}
             {pending && result.semantic_progress &&
               ` ${result.semantic_progress.indexed} passages analysés sur ${result.semantic_progress.total}.`}

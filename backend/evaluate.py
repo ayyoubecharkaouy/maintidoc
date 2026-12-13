@@ -37,7 +37,7 @@ def load_questions(path: Path) -> list[TestCase]:
             continue
         if not question or not expected or (page != "—" and (not page.isascii() or not page.isdecimal() or int(page) < 1)):
             raise ValueError(f"Ligne de test invalide dans {path.name}")
-        if len(checks) == 3 and checks[-1] not in {"hybrid", "reference", "clarification"}:
+        if len(checks) == 3 and checks[-1] not in {"hybrid", "reference", "page", "clarification"}:
             raise ValueError(f"Stratégie inconnue dans {path.name}")
         cases.append(TestCase(question.replace("`", ""), expected.replace("`", ""), None if page == "—" else int(page), *checks))
     if not cases:
@@ -114,13 +114,17 @@ def search(backend_url: str, question: str, timeout: int) -> dict:
     raise ValueError(f"Délai de {timeout} secondes dépassé pour la question.")
 
 
-def evaluate(backend_url: str, timeout: int, *, require_top1: bool = False, expected_store: str | None = None) -> int:
+def evaluate(
+    backend_url: str, timeout: int, *, require_top1: bool = False,
+    expected_store: str | None = None, require_agent: bool = False,
+) -> int:
     cases = load_questions(QUESTIONS)
     ranks = []
     citations = []
     abstentions = []
     clarifications = []
     strategies = []
+    agent_checks = []
     content_checks = []
     store_checks = []
     for number, case in enumerate(cases, start=1):
@@ -142,6 +146,10 @@ def evaluate(backend_url: str, timeout: int, *, require_top1: bool = False, expe
         if case.strategy:
             strategies.append(strategy == case.strategy)
             print(f"  Stratégie — {strategy or 'inconnue'} (attendue {case.strategy})")
+        if require_agent and case.strategy in {"hybrid", "page"}:
+            source = result.get("agent")
+            agent_checks.append(source == "model")
+            print(f"  Décision — {'modèle' if source == 'model' else source or 'inconnue'}")
         if case.strategy == "clarification":
             clarification = answer.get("message", "")
             passed = answer["status"] == "clarification" and bool(clarification.strip()) and not pages and not cited
@@ -181,9 +189,16 @@ def evaluate(backend_url: str, timeout: int, *, require_top1: bool = False, expe
         print(f"Stratégies attendues — {sum(strategies)}/{len(strategies)}")
     if expected_store:
         print(f"Recherches vectorielles avec {expected_store} — {sum(store_checks)}/{len(store_checks)}")
+    if require_agent:
+        print(f"Décisions du modèle attendues — {sum(agent_checks)}/{len(agent_checks)}")
     ranking_passes = all(rank == 1 for rank in ranks) if require_top1 else all(ranks)
     stores_pass = not expected_store or (bool(store_checks) and all(store_checks))
-    return 0 if ranking_passes and all(citations) and all(content_checks) and all(abstentions) and all(clarifications) and all(strategies) and stores_pass else 1
+    agent_passes = not require_agent or (bool(agent_checks) and all(agent_checks))
+    all_pass = all((
+        ranking_passes, all(citations), all(content_checks), all(abstentions),
+        all(clarifications), all(strategies), stores_pass, agent_passes,
+    ))
+    return 0 if all_pass else 1
 
 
 def main() -> int:
@@ -192,12 +207,14 @@ def main() -> int:
     parser.add_argument("--timeout", type=int, default=900, help="Délai maximal par question, en secondes")
     parser.add_argument("--top1", action="store_true", help="Exige la page attendue au premier rang")
     parser.add_argument("--store", choices=("qdrant", "sqlite"), help="Exige cet index pour les recherches vectorielles")
+    parser.add_argument("--agent", action="store_true", help="Vérifie que le modèle a choisi les outils attendus")
     options = parser.parse_args()
     if options.timeout < 1:
         parser.error("--timeout doit être supérieur à zéro.")
 
     try:
-        return evaluate(options.backend_url, options.timeout, require_top1=options.top1, expected_store=options.store)
+        return evaluate(options.backend_url, options.timeout, require_top1=options.top1,
+                        expected_store=options.store, require_agent=options.agent)
     except (OSError, ValueError) as error:
         print(f"\nÉvaluation interrompue — {error}")
         return 2

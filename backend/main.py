@@ -17,11 +17,14 @@ from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 
 if __package__:
-    from . import answers, semantic, workflow
+    from . import agent, answers, semantic, workflow
+    from .lexical import lexical_ranking
 else:
+    import agent
     import answers
     import semantic
     import workflow
+    from lexical import lexical_ranking
 
 BACKEND_DIRECTORY = Path(__file__).resolve().parent
 MANUAL_PATH = BACKEND_DIRECTORY.parent / "doc.pdf"
@@ -44,6 +47,8 @@ async def lifespan(application: FastAPI):
         application.state.embedding_limit = CapacityLimiter(1)
         application.state.query_jobs = {}
         application.state.query_vectors = OrderedDict()
+        application.state.agent_jobs = set()
+        application.state.agent_decisions = OrderedDict()
         application.state.answer_jobs = set()
         application.state.answers = OrderedDict()
         yield
@@ -291,6 +296,29 @@ def search_pages(
     return {"total": total, "results": results}
 
 
+def hits_on_page(text: str, cache: Path, page: int, query: str, reference: re.Pattern[str] | None) -> list[dict]:
+    sources = [(page, "text", " ".join(text.split()))]
+    image = cache / f"{page}.txt"
+    if image.is_file():
+        sources.append((page, "image", " ".join(image.read_text(encoding="utf-8").split())))
+    if reference is not None:
+        for _, source, passage in sources:
+            match = reference.search(passage)
+            if match:
+                start = max(0, match.start() - 45)
+                stop = min(len(passage), match.end() + 75)
+                return [{"page": page, "source": source, "excerpt": passage[start:stop].strip()}]
+        return []
+
+    ranked = lexical_ranking(query, sources)
+    if ranked:
+        return ranked[:1]
+    for _, source, passage in sources:
+        if passage:
+            return [{"page": page, "source": source, "excerpt": passage[:230].rstrip()}]
+    return []
+
+
 async def search_document(
     application: FastAPI, path: Path, pages: list[str], query: str, mode: Literal["keyword", "semantic"],
     *, answer: bool = False,
@@ -320,11 +348,26 @@ async def search_document(
         return {**results, "ocr_status": status}
 
     reference = reference_pattern(query)
+    requested = agent.requested_page(query) if answer else None
+    page = requested if requested is not None and 1 <= requested <= len(pages) else None
+    clarification = None
+    if requested is not None and page is None:
+        clarification = f"Le PDF compte {len(pages)} pages. Quel numéro veux-tu consulter ?"
+
+    async def retrieve_page(number: int) -> dict:
+        status = start_image_index(application, path, cache)
+        hits = await run_sync(hits_on_page, pages[number - 1], cache, number, query, reference)
+        return {"total": len(hits), "results": hits, "semantic_status": "ready", "ocr_status": status, "vector_store": None}
+
     respond = partial(answers.answer_for, application.state, query, pages, cache,
                       read_image_detail=partial(diagram_details, path, cache))
     context = workflow.SearchContext(
-        hybrid=partial(retrieve, None), reference=partial(retrieve, reference) if reference is not None else None,
+        hybrid=partial(retrieve, None),
+        reference=partial(retrieve, reference) if reference is not None and requested is None else None,
         respond=respond if answer else None,
+        plan=partial(agent.decision_for, application.state, query, page) if answer else None,
+        read_page=partial(retrieve_page, page) if page is not None else None,
+        clarification=clarification,
     )
     return await workflow.run_search(query, context)
 

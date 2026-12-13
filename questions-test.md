@@ -2,7 +2,7 @@
 
 Le document de référence est [doc.pdf](doc.pdf), le manuel IBM *Introduction to Storage Area Networks*. Les numéros indiquent les pages du fichier PDF, telles qu’elles apparaissent dans le lecteur.
 
-Depuis la racine du projet, lance `python3 backend/evaluate.py --top1` avec MaintiDoc démarré. Dans les critères, chaque groupe séparé par `;` doit être présent. Le signe `/` sépare les formulations acceptées dans un même groupe et les termes à exclure.
+Depuis la racine du projet, lance `python3 backend/evaluate.py --top1 --agent` avec MaintiDoc démarré. Dans les critères, chaque groupe séparé par `;` doit être présent. Le signe `/` sépare les formulations acceptées dans un même groupe et les termes à exclure.
 
 | Question | Réponse attendue | Page du PDF | Critères de réponse | Termes à exclure | Stratégie |
 | --- | --- | --- | --- | --- | --- |
@@ -12,3 +12,4 @@ Depuis la racine du projet, lance `python3 backend/evaluate.py --top1` avec Main
 | Quels systèmes sont reliés au stockage central dans le schéma ? | System z, Power Systems, Windows, UNIX et IBM i. | 39 | System z / systèmes z / système z ; Power Systems ; Windows ; UNIX ; IBM i / IBMi | GS 5 / systèmes distribués | hybrid |
 | Quel est le numéro de série du commutateur fictif `SAN-MD-042` ? | Le manuel ne fournit pas cette information. | — | — | — | reference |
 | Que vérifier ? | Demande de précision sur l’équipement, la référence ou l’opération. | — | — | — | clarification |
+| Que dit la page 38 sur les avantages d’un SAN ? | Simplifier l’infrastructure, gérer le cycle de vie des données et assurer la continuité des activités. | 38 | infrastructure simplification / simplification de l’infrastructure / simplifier l’infrastructure ; information lifecycle management / cycle de vie des données / cycle de vie de l’information ; business continuity / continuité des activités / continuité du business / continuité de l’activité | — | page |
