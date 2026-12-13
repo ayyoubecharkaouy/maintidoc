@@ -17,10 +17,11 @@ from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 
 if __package__:
-    from . import answers, semantic
+    from . import answers, semantic, workflow
 else:
     import answers
     import semantic
+    import workflow
 
 BACKEND_DIRECTORY = Path(__file__).resolve().parent
 MANUAL_PATH = BACKEND_DIRECTORY.parent / "doc.pdf"
@@ -300,9 +301,14 @@ async def search_document(
         raise HTTPException(status_code=422, detail=detail)
 
     cache = image_cache(path)
-    status = start_image_index(application, path, cache)
-    if mode == "semantic":
-        pattern = reference_pattern(query)
+    if mode == "keyword":
+        status = start_image_index(application, path, cache)
+        pattern = re.compile(re.escape(" ".join(query.split())), re.IGNORECASE)
+        results = await run_sync(search_pages, pages, pattern, cache)
+        return {**results, "ocr_status": status}
+
+    async def retrieve(pattern: re.Pattern[str] | None) -> dict:
+        status = start_image_index(application, path, cache)
         if pattern is not None:
             results = await run_sync(search_pages, pages, pattern, cache, semantic.RESULT_LIMIT)
             results = {**results, "semantic_status": "ready", "vector_store": None}
@@ -311,21 +317,16 @@ async def search_document(
                 results = await semantic.search(application.state, cache, pages, query, ocr_pending=status == "indexing")
             except semantic.OllamaError as error:
                 raise HTTPException(status_code=503, detail=str(error)) from error
-        if answer and results["semantic_status"] == "ready" and status != "indexing":
-            response = answers.answer_for(
-                application.state, query, pages, cache, results["results"], partial(diagram_details, path, cache),
-            )
-            results["answer"] = response
-            if "source_excerpt" in response:
-                results["results"] = [
-                    {**hit, "excerpt": response["source_excerpt"]}
-                    if hit["source"] == "image" and hit["page"] in response["pages"] else hit
-                    for hit in results["results"]
-                ]
-    else:
-        pattern = re.compile(re.escape(" ".join(query.split())), re.IGNORECASE)
-        results = await run_sync(search_pages, pages, pattern, cache)
-    return {**results, "ocr_status": status}
+        return {**results, "ocr_status": status}
+
+    reference = reference_pattern(query)
+    respond = partial(answers.answer_for, application.state, query, pages, cache,
+                      read_image_detail=partial(diagram_details, path, cache))
+    context = workflow.SearchContext(
+        hybrid=partial(retrieve, None), reference=partial(retrieve, reference) if reference is not None else None,
+        respond=respond if answer else None,
+    )
+    return await workflow.run_search(query, context)
 
 
 def pdf_response(path: Path, filename: str) -> FileResponse:

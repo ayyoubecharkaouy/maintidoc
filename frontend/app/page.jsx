@@ -71,8 +71,9 @@ function DocumentSearch({ documentUrl }) {
   }
 
   const pending = result && isSearchPending(result);
-  const showResults = result && (!result.semantic_status || (!pending && result.semantic_status !== 'error'));
   const answer = result?.answer;
+  const showResults = result && answer?.status !== 'clarification' &&
+    (!result.semantic_status || (!pending && result.semantic_status !== 'error'));
 
   return (
     <section className="page-text" aria-label="Recherche dans le PDF">
@@ -108,6 +109,7 @@ function DocumentSearch({ documentUrl }) {
           )}
           {answer?.status === 'error' && <p className="document-error" role="alert">{answer.message}</p>}
           <p role="status">
+            {answer?.status === 'clarification' && answer.message}
             {showResults && result.total === 0 && (pending ? 'Aucun résultat pour le moment.' :
               answer?.status === 'insufficient' ? 'Aucune réponse trouvée dans ce PDF.' : 'Aucune page trouvée.')}
             {showResults && result.total === 1 && '1 page trouvée.'}

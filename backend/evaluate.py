@@ -21,6 +21,7 @@ class TestCase:
     page: int | None
     required: str = "—"
     forbidden: str = "—"
+    strategy: str = ""
 
 
 def load_questions(path: Path) -> list[TestCase]:
@@ -29,13 +30,15 @@ def load_questions(path: Path) -> list[TestCase]:
         if not line.strip().startswith("|"):
             continue
         columns = [column.strip() for column in line.strip().strip("|").split("|")]
-        if len(columns) not in {3, 5}:
+        if len(columns) not in {3, 5, 6}:
             raise ValueError(f"Ligne de test invalide dans {path.name}")
         question, expected, page, *checks = columns
         if page == "Page du PDF" or set(page) == {"-"}:
             continue
         if not question or not expected or (page != "—" and (not page.isascii() or not page.isdecimal() or int(page) < 1)):
             raise ValueError(f"Ligne de test invalide dans {path.name}")
+        if len(checks) == 3 and checks[-1] not in {"hybrid", "reference", "clarification"}:
+            raise ValueError(f"Stratégie inconnue dans {path.name}")
         cases.append(TestCase(question.replace("`", ""), expected.replace("`", ""), None if page == "—" else int(page), *checks))
     if not cases:
         raise ValueError(f"Aucune question de test dans {path.name}")
@@ -100,7 +103,7 @@ def search(backend_url: str, question: str, timeout: int) -> dict:
 
             pending = ocr_status == "indexing" or semantic_status in {"loading", "indexing"} or answer.get("status") == "generating"
             if not pending:
-                if not isinstance(result.get("results"), list) or answer.get("status") not in {"ready", "insufficient"}:
+                if not isinstance(result.get("results"), list) or answer.get("status") not in {"ready", "insufficient", "clarification"}:
                     raise ValueError("Le backend n’a pas renvoyé de résultat complet.")
                 return result
 
@@ -116,6 +119,8 @@ def evaluate(backend_url: str, timeout: int, *, require_top1: bool = False, expe
     ranks = []
     citations = []
     abstentions = []
+    clarifications = []
+    strategies = []
     content_checks = []
     store_checks = []
     for number, case in enumerate(cases, start=1):
@@ -126,6 +131,7 @@ def evaluate(backend_url: str, timeout: int, *, require_top1: bool = False, expe
         cited = answer.get("pages", [])
         text = answer.get("text", "")
         store = result.get("vector_store")
+        strategy = result.get("strategy")
         print("  Pages trouvées — " + (", ".join(map(str, pages)) or "aucune"))
         if store is not None:
             print(f"  Index vectoriel — {store}")
@@ -133,7 +139,16 @@ def evaluate(backend_url: str, timeout: int, *, require_top1: bool = False, expe
             store_checks.append(store == expected_store)
             if store != expected_store:
                 print(f"  Index attendu {expected_store} — index obtenu {store or 'inconnu'}")
-        if case.page is None:
+        if case.strategy:
+            strategies.append(strategy == case.strategy)
+            print(f"  Stratégie — {strategy or 'inconnue'} (attendue {case.strategy})")
+        if case.strategy == "clarification":
+            clarification = answer.get("message", "")
+            passed = answer["status"] == "clarification" and bool(clarification.strip()) and not pages and not cited
+            clarifications.append(passed)
+            print(f"  Clarification attendue — {'OK' if passed else 'échec'}")
+            text = clarification or text
+        elif case.page is None:
             passed = result.get("total") == 0 and not pages and not cited and not text and answer["status"] == "insufficient"
             abstentions.append(passed)
             print(f"  Abstention attendue — {'OK' if passed else 'échec'}")
@@ -160,11 +175,15 @@ def evaluate(backend_url: str, timeout: int, *, require_top1: bool = False, expe
         print(f"Critères de réponse vérifiés — {sum(content_checks)}/{len(content_checks)}")
     if abstentions:
         print(f"Abstentions attendues — {sum(abstentions)}/{len(abstentions)}")
+    if clarifications:
+        print(f"Clarifications attendues — {sum(clarifications)}/{len(clarifications)}")
+    if strategies:
+        print(f"Stratégies attendues — {sum(strategies)}/{len(strategies)}")
     if expected_store:
         print(f"Recherches vectorielles avec {expected_store} — {sum(store_checks)}/{len(store_checks)}")
     ranking_passes = all(rank == 1 for rank in ranks) if require_top1 else all(ranks)
     stores_pass = not expected_store or (bool(store_checks) and all(store_checks))
-    return 0 if ranking_passes and all(citations) and all(content_checks) and all(abstentions) and stores_pass else 1
+    return 0 if ranking_passes and all(citations) and all(content_checks) and all(abstentions) and all(clarifications) and all(strategies) and stores_pass else 1
 
 
 def main() -> int:
