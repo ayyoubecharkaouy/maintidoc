@@ -50,6 +50,12 @@ class DocumentAccessTests(IsolatedAsyncioTestCase):
                 self.assertEqual(response.status_code, expected_status, response.text)
                 self.assertIn("no-store", response.headers["Cache-Control"])
 
+    async def test_container_health_check_is_public(self):
+        async with self.client() as client:
+            response = await client.get("/healthz")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"status": "ok"})
+
     async def test_uses_session_and_ownership_for_every_pdf_route(self):
         auth.create_user("proprietaire", self.password, "reader")
         auth.create_user("autre", self.password, "technician")

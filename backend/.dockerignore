@@ -1,0 +1,8 @@
+**
+!Dockerfile
+!requirements.txt
+!package.json
+!package-lock.json
+!*.py
+!ocr.mjs
+test_*.py

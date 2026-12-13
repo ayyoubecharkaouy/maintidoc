@@ -1,5 +1,6 @@
 import json
 import logging
+import os
 import re
 import subprocess
 from collections import OrderedDict
@@ -30,7 +31,7 @@ else:
     from lexical import REFERENCE_BOUNDARY, REFERENCE_TOKEN, lexical_ranking
 
 BACKEND_DIRECTORY = Path(__file__).resolve().parent
-MANUAL_PATH = BACKEND_DIRECTORY.parent / "doc.pdf"
+MANUAL_PATH = Path(os.getenv("MAINTIDOC_MANUAL_PATH", str(BACKEND_DIRECTORY.parent / "doc.pdf")))
 UPLOAD_DIRECTORY = BACKEND_DIRECTORY / "uploads"
 OCR_DIRECTORY = BACKEND_DIRECTORY / "ocr-cache"
 MAX_PDF_SIZE = 50_000_000
@@ -60,6 +61,11 @@ async def lifespan(application: FastAPI):
 app = FastAPI(title="MaintiDoc", lifespan=lifespan)
 app.include_router(auth.router)
 app.include_router(maintenance_api.router)
+
+
+@app.get("/healthz", include_in_schema=False)
+async def health() -> dict[str, str]:
+    return {"status": "ok"}
 
 
 PRIVATE_CACHE = {"Cache-Control": "private, no-store"}

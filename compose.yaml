@@ -1,0 +1,63 @@
+services:
+  backend:
+    build: ./backend
+    network_mode: host
+    user: "${MAINTIDOC_UID:-1000}:${MAINTIDOC_GID:-1000}"
+    command: ["python", "-m", "uvicorn", "main:app", "--host", "127.0.0.1", "--port", "${MAINTIDOC_API_PORT:-8001}", "--no-access-log"]
+    environment:
+      MAINTIDOC_MANUAL_PATH: ${MAINTIDOC_MANUAL_PATH:-/app/doc.pdf}
+      MAINTIDOC_API_PORT: ${MAINTIDOC_API_PORT:-8001}
+      OLLAMA_URL: ${OLLAMA_URL:-http://127.0.0.1:11434}
+      OLLAMA_ANSWER_MODEL: ${OLLAMA_ANSWER_MODEL:-qwen2.5:1.5b}
+      QDRANT_URL: ${QDRANT_URL-http://127.0.0.1:6333}
+      QDRANT_API_KEY: ${QDRANT_API_KEY:-}
+    volumes:
+      - type: bind
+        source: ${MAINTIDOC_MANUAL_PATH:-./doc.pdf}
+        target: ${MAINTIDOC_MANUAL_PATH:-/app/doc.pdf}
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./backend/auth-data
+        target: /app/backend/auth-data
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./backend/maintenance-data
+        target: /app/backend/maintenance-data
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./backend/uploads
+        target: /app/backend/uploads
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./backend/ocr-cache
+        target: /app/backend/ocr-cache
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os, urllib.request; urllib.request.urlopen('http://127.0.0.1:' + os.environ['MAINTIDOC_API_PORT'] + '/healthz', timeout=2).close()"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        BACKEND_URL: http://127.0.0.1:${MAINTIDOC_API_PORT:-8001}
+    network_mode: host
+    environment:
+      HOSTNAME: 127.0.0.1
+      PORT: ${MAINTIDOC_WEB_PORT:-3001}
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:' + process.env.PORT + '/api/healthz', {signal: AbortSignal.timeout(2000)}).then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 10

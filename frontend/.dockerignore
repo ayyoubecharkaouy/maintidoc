@@ -1,0 +1,7 @@
+**
+!Dockerfile
+!package.json
+!package-lock.json
+!next.config.mjs
+!app/
+!app/**
