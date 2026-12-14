@@ -113,6 +113,9 @@ class EvaluationTests(unittest.TestCase):
         case = next(case for case in cases if case.question.startswith("Can members"))
         self.assertEqual(case.expected_pages, (140, 141))
         self.assertEqual(case.supporting_pages, (146,))
+        self.assertFalse(evaluate.answer_issues(case, "Les membres de zones différentes ne peuvent pas communiquer entre eux."))
+        self.assertFalse(evaluate.answer_issues(case, "Members of different zones cannot communicate."))
+        self.assertTrue(evaluate.answer_issues(case, "Les membres de zones différentes peuvent communiquer entre eux."))
 
     def test_hybrid_abstention_can_return_search_results(self):
         case = evaluate.TestCase("Quel forfait ?", "Le manuel ne le donne pas.", None, strategy="hybrid")

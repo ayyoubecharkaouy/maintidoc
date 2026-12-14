@@ -45,7 +45,8 @@ class Reranker:
         if not self.model_path.is_dir():
             raise ValueError(f"{MODEL_DIRECTORY_ENV} doit désigner le dossier model du ZIP Colab.")
         options = {"local_files_only": True, "trust_remote_code": False}
-        tokenizer = AutoTokenizer.from_pretrained(self.model_path, **options)
+        # Transformers 4.57.6 can misidentify a local XLM-R tokenizer as Mistral.
+        tokenizer = AutoTokenizer.from_pretrained(self.model_path, fix_mistral_regex=False, **options)
         model = AutoModelForSequenceClassification.from_pretrained(
             self.model_path, use_safetensors=True, **options,
         ).eval()
