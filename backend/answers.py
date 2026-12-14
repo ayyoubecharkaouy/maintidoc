@@ -10,10 +10,10 @@ from anyio.to_thread import run_sync
 
 if __package__:
     from .lexical import REFERENCE_TOKEN, STOP_WORDS, WORD, canonical_term
-    from .semantic import OllamaError, ollama_request, section_order, source_contexts
+    from .semantic import OllamaError, ollama_request, section_openings, section_order, source_contexts
 else:
     from lexical import REFERENCE_TOKEN, STOP_WORDS, WORD, canonical_term
-    from semantic import OllamaError, ollama_request, section_order, source_contexts
+    from semantic import OllamaError, ollama_request, section_openings, section_order, source_contexts
 
 MODEL = os.environ.get("OLLAMA_ANSWER_MODEL", "qwen2.5:1.5b")
 CACHE_SIZE = 32
@@ -34,6 +34,8 @@ QUESTION_SUBJECT = re.compile(
     r"|(?:what is|what does)\s+(?:a|the)\s+)([^?]+?)(?:\s+(?:dans|sur|pour|in|for)\s+|\s*\??$)",
     re.IGNORECASE,
 )
+PURPOSE_QUESTION = re.compile(r"^à quoi sert\s+|^what is\s+(.+?)\s+used for\s*\??$", re.IGNORECASE)
+PURPOSE_RELATION = re.compile(r"\b(?:allows?|enables?|is used to|serves? to|permet|sert à|facilite)\b", re.IGNORECASE)
 DEFINITION = re.compile(r"\bdefines?\b[^.!?]{0,85}\bas\b", re.IGNORECASE)
 PRODUCT_NAME = re.compile(
     r"(?i:\b(?:service|produit|logiciel|offre|plateforme|application)"
@@ -162,6 +164,31 @@ def passage_options(text: str):
                 yield passage
 
 
+def section_purpose(question: str, pages: list[str], contexts: list[dict]) -> dict | None:
+    query = PURPOSE_QUESTION.match(question)
+    if not query:
+        return None
+    subject = evidence_terms(query[1]) if query[1] else question_subject(question)
+    if not subject:
+        return None
+
+    matches = {}
+    for item in contexts:
+        page = item["page"]
+        for title, intro in section_openings(pages[page - 1]):
+            if evidence_terms(title) != subject or len(intro) > 550 or has_model_directive(intro):
+                continue
+            first_sentence = SENTENCE_BREAK.split(intro, maxsplit=1)[0]
+            relation = PURPOSE_RELATION.search(first_sentence)
+            if relation and evidence_terms(first_sentence[:relation.start()]) == subject:
+                matches.setdefault(intro, page)
+    if len(matches) != 1:
+        return None
+
+    intro, page = next(iter(matches.items()))
+    return {"status": "ready", "text": f"Le manuel indique « {intro} »", "pages": [page], "source_excerpt": intro}
+
+
 def maximum_distance(question: str, pages: list[str], contexts: list[dict]) -> dict | None:
     tokens = {canonical_term(word) for word in WORD.findall(question)}
     if "maximum" not in tokens or not tokens & {"distance", "portee", "reach", "range", "length", "longueur"}:
@@ -245,6 +272,8 @@ def generate(
     distance = maximum_distance(question, pages, context)
     if distance:
         return distance
+    if purpose := section_purpose(question, pages, context):
+        return purpose
 
     preferred = context[0]["page"]
 

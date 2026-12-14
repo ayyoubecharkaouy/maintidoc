@@ -113,6 +113,32 @@ class AnswerEvidenceTests(TestCase):
             result = answers.generate("Quelle est la partition logique dans un VSAN ?", [page], self.cache, [hit])
         self.assertEqual(result["source_excerpt"], definition)
 
+    def test_purpose_quotes_the_named_section_with_its_restrictions(self):
+        paragraph = "A VLAN allows traffic separation. Only members of the same group can communicate."
+        sections = f"4.2 VLAN\n{paragraph}\n\nAn example appears below."
+        hits = [
+            {"page": 1, "source": "text", "excerpt": "Bandwidth control allows higher throughput."},
+            {"page": 2, "source": "text", "excerpt": "An example appears below."},
+        ]
+        pages = ["4.1 Bandwidth control\nBandwidth control allows higher throughput.", sections]
+        with patch.object(answers, "ollama_request") as chat:
+            for question in ("À quoi sert un VLAN ?", "What is a VLAN used for?"):
+                with self.subTest(question=question):
+                    result = answers.generate(question, pages, self.cache, hits)
+                    self.assertEqual(result["pages"], [2])
+                    self.assertEqual(result["source_excerpt"], paragraph)
+                    self.assertIn(paragraph, result["text"])
+        chat.assert_not_called()
+
+    def test_purpose_uses_generation_when_matching_sections_disagree(self):
+        paragraphs = ["Zoning allows traffic separation.", "Zoning allows common access to a tape library."]
+        pages = [f"4.2 Zoning\n{para}" for para in paragraphs]
+        hits = [{"page": i, "source": "text", "excerpt": para} for i, para in enumerate(paragraphs, 1)]
+        with patch.object(answers, "ollama_request", return_value=model_answer(1, paragraphs[0])) as chat:
+            result = answers.generate("À quoi sert le zoning ?", pages, self.cache, hits)
+        chat.assert_called_once()
+        self.assertEqual(result["status"], "ready")
+
     def test_requested_diagram_uses_ocr_even_if_the_page_has_matching_native_text(self):
         (self.cache / "1.txt").write_text("Servers\n Storage\n", encoding="utf-8")
         hits = hits_on_page(

@@ -205,6 +205,13 @@ def fuse_results(
     return [evidence[page] for page in pages[:limit]]
 
 
+def section_openings(text: str) -> Iterator[tuple[str, str]]:
+    for heading in SECTION_HEADING.finditer(text):
+        title = " ".join(heading[1].split())
+        paragraph = re.split(r"\n[ \t]*\n", text[heading.end():].lstrip(), maxsplit=1)[0]
+        yield title, " ".join(paragraph.split())
+
+
 def source_contexts(pages: list[str], cache: Path, hits: list[dict]) -> list[dict]:
     contexts = []
     for hit in hits:
@@ -216,11 +223,7 @@ def source_contexts(pages: list[str], cache: Path, hits: list[dict]) -> list[dic
         passage = text[start:start + CONTEXT_LENGTH] if offset >= 0 else excerpt
         sections = {}
         if source == "text":
-            for heading in SECTION_HEADING.finditer(raw_text):
-                title = " ".join(heading[1].split())
-                if title in passage:
-                    paragraph = re.split(r"\n[ \t]*\n", raw_text[heading.end():].lstrip(), maxsplit=1)[0]
-                    sections[title] = " ".join(paragraph.split())
+            sections = {title: paragraph for title, paragraph in section_openings(raw_text) if title in passage}
         contexts.append({"page": page, "source": source, "text": passage, "sections": sections})
     return contexts
 
