@@ -25,13 +25,13 @@ Lance l’application avec le dossier du modèle monté en lecture seule et les 
 COMPOSE_FILE=compose.yaml:compose.reranker.yaml ./scripts/run-compose.sh
 ```
 
-Pour évaluer ce backend depuis la racine du projet, le script demande le mot de passe du compte indiqué. L’option `--reranker` vérifie que le modèle a effectivement reclassé les recherches hybrides avec plusieurs pages.
+Le script ci-dessous vérifie les services et le refus d’accès anonyme au PDF. Il rejoue ensuite les 13 scénarios dans le conteneur avec l’évaluateur local. L’option `--reranker` exige le reclassement des recherches hybrides avec plusieurs pages. Le rapport JSON est enregistré sur la machine, y compris lorsqu’un scénario échoue.
 
 ```bash
-python3 backend/evaluate.py --backend-url http://127.0.0.1:8001 \
-  --username VOTRE_COMPTE --questions questions-evaluation.md --store qdrant \
-  --reranker --report /tmp/maintidoc-evaluation-reranker.json
+python3 scripts/check_compose.py --evaluate --reranker
 ```
+
+Le rapport est écrit dans `/tmp/maintidoc-evaluation-compose.json`. L’option `--report CHEMIN` permet de choisir un autre fichier. Pour un lancement Compose classique, utilise `--evaluate` seul.
 
 Sans Docker, installe les dépendances facultatives dans l’environnement du backend.
 
@@ -43,3 +43,11 @@ OMP_NUM_THREADS=2 MAINTIDOC_RERANKER_MODEL_DIR="$PWD/models/maintidoc-reranker/m
   --local --questions questions-evaluation.md --store qdrant --reranker \
   --report /tmp/maintidoc-evaluation-reranker.json
 ```
+
+## Démonstration web
+
+1. Ouvre **http://127.0.0.1:3001** et connecte-toi avec un compte MaintiDoc.
+2. Demande « À quoi sert le zoning dans un SAN à commutation ? » et ouvre la citation de la page 140.
+3. Demande « Quel est le numéro de série de la baie fictive SAN-ARRAY-987 ? » et montre que MaintiDoc indique l’absence d’information.
+4. Dans **Maintenance**, saisis `SAN-SW-001` pour afficher l’historique et les tickets en cours. Avec un compte technicien, montre le brouillon d’un ticket et l’étape de validation humaine.
+5. Présente le rapport JSON des 13 scénarios pour montrer les citations, les abstentions et l’application du reranker.
