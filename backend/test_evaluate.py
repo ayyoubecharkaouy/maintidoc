@@ -122,6 +122,16 @@ class EvaluationTests(unittest.TestCase):
         with patch.object(evaluate, "load_questions", return_value=[case]):
             self.assertEqual(evaluate.evaluate("http://localhost:8000", 30, responses=results), 0)
 
+    def test_required_reranker_rejects_fallback_even_when_the_answer_is_correct(self):
+        case = evaluate.TestCase("Quel transport ?", "TCP/IP", 45, strategy="hybrid")
+        result = {"strategy": "hybrid", "results": [{"page": 45}, {"page": 101}], "reranker": "fallback",
+                  "answer": {"status": "ready", "text": "TCP/IP", "pages": [45]}}
+        with patch.object(evaluate, "load_questions", return_value=[case]):
+            options = {"responses": {case.question: result}, "require_reranker": True}
+            self.assertEqual(evaluate.evaluate("http://localhost:8000", 30, **options), 1)
+            result["reranker"] = "applied"
+            self.assertEqual(evaluate.evaluate("http://localhost:8000", 30, **options), 0)
+
     def test_agent_check_stops_on_an_old_backend(self):
         old_response = {"results": [], "strategy": "hybrid", "answer": {"status": "ready"}}
         with patch.object(evaluate, "search", return_value=old_response) as search:

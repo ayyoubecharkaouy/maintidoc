@@ -21,3 +21,5 @@ __pycache__/
 # Modèles exportés et données d’évaluation locales
 /models/*.zip
 /models/maintidoc-reranker-benchmark.json
+/models/maintidoc-comparaison-reranker.json
+/models/maintidoc-reranker/

@@ -1,0 +1,15 @@
+services:
+  backend:
+    build:
+      args:
+        INSTALL_RERANKER: "1"
+    environment:
+      MAINTIDOC_RERANKER_MODEL_DIR: /app/reranker
+      OMP_NUM_THREADS: "2"
+    volumes:
+      - type: bind
+        source: ${MAINTIDOC_RERANKER_MODEL_DIR:-./models/maintidoc-reranker/model}
+        target: /app/reranker
+        read_only: true
+        bind:
+          create_host_path: false

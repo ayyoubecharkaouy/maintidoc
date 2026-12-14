@@ -1,6 +1,7 @@
 **
 !Dockerfile
 !requirements.txt
+!requirements-reranker.txt
 !package.json
 !package-lock.json
 !*.py

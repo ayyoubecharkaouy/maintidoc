@@ -18,7 +18,7 @@ from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request, 
 from fastapi.responses import FileResponse
 
 if __package__:
-    from . import agent, answers, audit, auth, maintenance_api, semantic, workflow
+    from . import agent, answers, audit, auth, maintenance_api, reranker, semantic, workflow
     from .lexical import REFERENCE_BOUNDARY, REFERENCE_TOKEN, lexical_ranking
 else:
     import agent
@@ -26,6 +26,7 @@ else:
     import audit
     import auth
     import maintenance_api
+    import reranker
     import semantic
     import workflow
     from lexical import REFERENCE_BOUNDARY, REFERENCE_TOKEN, lexical_ranking
@@ -54,6 +55,9 @@ async def lifespan(application: FastAPI):
         application.state.agent_decisions = OrderedDict()
         application.state.answer_jobs = set()
         application.state.answers = OrderedDict()
+        model_dir = os.getenv(reranker.MODEL_DIRECTORY_ENV, "").strip()
+        application.state.reranker = reranker.Reranker(Path(model_dir).expanduser().resolve()) if model_dir else None
+        application.state.reranker_limit = CapacityLimiter(1)
         yield
         tasks.cancel_scope.cancel()
 
@@ -381,12 +385,25 @@ async def search_document(
             results = await run_sync(search_pages, pages, pattern, cache, result_limit)
             results = {**results, "semantic_status": "ready", "vector_store": None}
         else:
+            ranker = application.state.reranker
             try:
                 results = await semantic.search(
-                    application.state, cache, pages, query, ocr_pending=status == "indexing", limit=result_limit,
+                    application.state, cache, pages, query, ocr_pending=status == "indexing",
+                    limit=semantic.MAX_RESULTS if ranker else result_limit,
                 )
             except semantic.OllamaError as error:
                 raise HTTPException(status_code=503, detail=str(error)) from error
+            if ranker and results["semantic_status"] == "ready":
+                hits = results["results"]
+                if len(hits) > 1:
+                    try:
+                        ranked = await run_sync(ranker.rank, query, pages, cache, hits, limiter=application.state.reranker_limit)
+                    except (ImportError, OSError, RuntimeError, ValueError) as error:
+                        logger.warning("Reclassement indisponible (%s)", type(error).__name__)
+                        ranked = None
+                    results = {**results, "reranker": "applied" if ranked is not None else "fallback"}
+                    hits = ranked if ranked is not None else hits
+                results = {**results, "total": min(len(hits), result_limit), "results": hits[:result_limit]}
         return {**results, "ocr_status": status}
 
     reference = reference_pattern(query)

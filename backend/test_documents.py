@@ -3,12 +3,12 @@ import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import IsolatedAsyncioTestCase
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 from httpx import ASGITransport, AsyncClient
 
-from . import audit, auth, main
+from . import audit, auth, main, reranker
 from .claim_document import claim_document
 
 
@@ -124,3 +124,62 @@ class DocumentAccessTests(IsolatedAsyncioTestCase):
         self.assertEqual(extended.json()["result_limit"], 10)
         self.assertEqual(extended.json()["results"][:5], default.json()["results"])
         self.assertEqual(invalid.status_code, 422)
+
+    async def test_reranker_promotes_ocr_before_answer_selection_and_falls_back(self):
+        auth.create_user("proprietaire", self.password, "reader")
+        pages = [f"Serveurs et stockage. Passage {page}." for page in range(1, 8)]
+        hits = [{"page": page, "source": "text", "excerpt": text} for page, text in enumerate(pages, 1)]
+        cache = main.image_cache(self.manual)
+        cache.mkdir(parents=True)
+        (cache / "7.txt").write_text("Fibre Channel OCR", encoding="utf-8")
+        query = {"q": "Quels équipements relie le SAN ?", "mode": "semantic", "answer": "true"}
+
+        def hybrid_result(*args, **options):
+            hits_for_limit = hits[:options["limit"]]
+            return {"semantic_status": "ready", "results": hits_for_limit,
+                    "total": len(hits_for_limit), "vector_store": "qdrant"}
+
+        def infer(_query, passages):
+            return tuple(100 if "OCR" in text else 0 for text in passages)
+
+        def answer(_state, _question, _pages, _cache, ranked, **options):
+            if not ranked:
+                return {"status": "insufficient"}
+            return {"status": "ready", "text": "Serveurs et stockage.", "pages": [ranked[0]["page"]]}
+
+        with (
+            patch.dict(os.environ, {reranker.MODEL_DIRECTORY_ENV: str(cache)}),
+            patch.object(main, "manual_pages", return_value=pages),
+            patch.object(main.agent, "decision_for", return_value={"strategy": "hybrid", "source": "model"}),
+            patch.object(main.semantic, "search", new=AsyncMock(side_effect=hybrid_result)) as search,
+            patch.object(main.answers, "answer_for", side_effect=answer),
+        ):
+            async with main.app.router.lifespan_context(main.app), self.client() as client:
+                await self.login(client, "proprietaire")
+                with patch.object(reranker.Reranker, "score", new=staticmethod(infer)):
+                    response = await client.get("/document/search", params=query)
+                self.assertEqual(response.status_code, 200, response.text)
+                result = response.json()
+                self.assertEqual(result["reranker"], "applied")
+                self.assertEqual(search.call_args.kwargs["limit"], 10)
+                self.assertEqual([hit["page"] for hit in result["results"]], [7, 1, 2, 3, 4])
+                self.assertEqual(result["answer"]["pages"], [7])
+
+                with patch.object(reranker.Reranker, "rank", side_effect=OSError), self.assertLogs(main.logger):
+                    response = await client.get("/document/search", params=query)
+                self.assertEqual(response.status_code, 200, response.text)
+                result = response.json()
+                self.assertEqual(result["reranker"], "fallback")
+                self.assertEqual(result["results"], hits[:5])
+                self.assertEqual(result["answer"]["pages"], [1])
+
+                with patch.object(reranker.Reranker, "rank") as rank:
+                    response = await client.get("/document/search", params={
+                        **query, "q": "Quel est le numéro de série du matériel FICTIF-SAN-042 ?",
+                    })
+                rank.assert_not_called()
+                self.assertEqual(response.status_code, 200, response.text)
+                result = response.json()
+                self.assertEqual(result["strategy"], "reference")
+                self.assertEqual(result["results"], [])
+                self.assertEqual(result["answer"], {"status": "insufficient"})

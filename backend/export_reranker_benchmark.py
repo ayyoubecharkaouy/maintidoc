@@ -4,12 +4,13 @@ from hashlib import file_digest
 from pathlib import Path
 
 if __package__:
-    from . import answers, main
+    from . import main
     from .evaluate import load_questions
+    from .reranker import candidate_passages
 else:
-    import answers
     import main
     from evaluate import load_questions
+    from reranker import candidate_passages
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -39,21 +40,7 @@ def export_benchmark(report_path: Path, questions_path: Path, pdf: Path) -> dict
             raise ValueError(f"Aucune page à reclasser pour « {question.question} ».")
         passages = []
         if strategy == "hybrid" and question.expected_pages:
-            terms = answers.evidence_terms(question.question)
-            subject = answers.question_subject(question.question)
-
-            def score(text: str) -> float:
-                return answers.evidence_score(terms, subject, text)
-
-            for page in ranking:
-                ocr = cache / f"{page}.txt"
-                sources = [("text", pages[page - 1])]
-                if ocr.is_file():
-                    sources.append(("image", ocr.read_text(encoding="utf-8")))
-                for source, raw in sources:
-                    passage = max(answers.passage_options(raw), key=score, default="")
-                    if passage:
-                        passages.append({"page": page, "text": passage, "source": source})
+            passages = candidate_passages(question.question, pages, cache, ranking)
         cases.append({
             "question": question.question,
             "strategy": strategy,

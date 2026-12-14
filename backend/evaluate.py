@@ -177,7 +177,7 @@ def search(backend_url: str, question: str, timeout: int, *, opener=None) -> dic
 
 def evaluate(
     backend_url: str, timeout: int, *, require_top1: bool = False,
-    expected_store: str | None = None, require_agent: bool = False,
+    expected_store: str | None = None, require_agent: bool = False, require_reranker: bool = False,
     responses: dict[str, dict] | None = None, opener=None,
     questions_path: Path | None = None, report_path: Path | None = None,
 ) -> int:
@@ -190,6 +190,7 @@ def evaluate(
     clarifications = []
     strategies = []
     agent_checks = []
+    reranker_checks = []
     content_checks = []
     store_checks = []
     report = []
@@ -232,6 +233,14 @@ def evaluate(
             print(f"  Décision — {'modèle' if source == 'model' else source or 'inconnue'}")
             if source != "model":
                 issues.append("décision_agent")
+        reranking = result.get("reranker")
+        if reranking is not None:
+            entry["reranker"] = reranking
+            print(f"  Reranker — {reranking}")
+        if require_reranker and case.strategy == "hybrid" and (len(pages) > 1 or reranking is not None):
+            reranker_checks.append(reranking == "applied")
+            if reranking != "applied":
+                issues.append("reranker")
         if case.strategy == "clarification":
             clarification = answer.get("message", "")
             passed = answer["status"] == "clarification" and bool(clarification.strip()) and not pages and not cited
@@ -302,12 +311,15 @@ def evaluate(
         print(f"Recherches vectorielles avec {expected_store} — {sum(store_checks)}/{len(store_checks)}")
     if require_agent:
         print(f"Décisions du modèle attendues — {sum(agent_checks)}/{len(agent_checks)}")
+    if require_reranker:
+        print(f"Reclassements appliqués — {sum(reranker_checks)}/{len(reranker_checks)}")
     ranking_passes = all(rank is not None and rank <= (1 if require_top1 else TOP_K) for rank in ranks)
     stores_pass = not expected_store or (bool(store_checks) and all(store_checks))
     agent_passes = not require_agent or (bool(agent_checks) and all(agent_checks))
+    reranker_passes = not require_reranker or (bool(reranker_checks) and all(reranker_checks))
     all_pass = all((
         ranking_passes, all(citations), all(content_checks), all(abstentions),
-        all(clarifications), all(strategies), stores_pass, agent_passes,
+        all(clarifications), all(strategies), stores_pass, agent_passes, reranker_passes,
     ))
     if report_path:
         report_path.write_text(
@@ -392,6 +404,7 @@ def main() -> int:
     parser.add_argument("--top1", action="store_true", help="Exige la page attendue au premier rang")
     parser.add_argument("--store", choices=("qdrant", "sqlite"), help="Exige cet index pour les recherches vectorielles")
     parser.add_argument("--agent", action="store_true", help="Vérifie que le modèle a choisi les outils attendus")
+    parser.add_argument("--reranker", action="store_true", help="Exige le reranker pour les recherches hybrides avec plusieurs pages")
     parser.add_argument("--local", action="store_true", help="Teste le code actuel directement, avec ses services Qdrant et Ollama")
     parser.add_argument("--username", default=os.getenv("MAINTIDOC_EVAL_USERNAME"),
                         help="Compte utilisé pour tester un backend en cours d’exécution")
@@ -414,7 +427,7 @@ def main() -> int:
             opener = authenticated_opener(options.backend_url, options.username, password)
         return evaluate(options.backend_url, options.timeout, require_top1=options.top1,
                         expected_store=options.store, require_agent=options.agent, responses=responses, opener=opener,
-                        questions_path=options.questions, report_path=options.report)
+                        require_reranker=options.reranker, questions_path=options.questions, report_path=options.report)
     except (OSError, ValueError) as error:
         print(f"\nÉvaluation interrompue — {error}")
         return 2
