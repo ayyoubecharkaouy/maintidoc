@@ -17,3 +17,7 @@ __pycache__/
 /backend/ocr-cache/
 /backend/maintenance-data/
 /backend/auth-data/
+
+# Modèles exportés et données d’évaluation locales
+/models/*.zip
+/models/maintidoc-reranker-benchmark.json
